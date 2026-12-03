@@ -677,7 +677,7 @@ ModernIMEInputMethod::ModernIMEInputMethod(fcitx::AddonManager *manager,
         settingsAction_.registerAction("modernime-settings", &instance_->userInterfaceManager());
     }
     settingsAction_.setShortText("ModernIME 设置");
-    settingsAction_.setLongText("打开设置、个人词典、剪贴板与诊断");
+    settingsAction_.setLongText("打开设置、外观、我的词语与剪贴板");
     settingsAction_.setIcon("preferences-system-symbolic");
     settingsAction_.setMenu(&settingsMenu_);
     for (const auto &shortcut : settingsShortcuts) {

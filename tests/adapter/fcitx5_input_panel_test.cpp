@@ -1,4 +1,5 @@
 #include "modernime/fcitx5/fcitx_engine.h"
+#include "modernime/fcitx5/settings_shortcuts.h"
 #include "modernime/core/learning_store.h"
 
 #include <fcitx/inputcontextmanager.h>
@@ -155,8 +156,12 @@ void testStatusMenu() {
     setenv("PATH", (std::string(root) + ':' + oldPath).c_str(), 1);
     const auto client = std::filesystem::path(root) / "modernime-settings";
     const auto result = std::filesystem::path(root) / "page";
-    std::ofstream(client) << "#!/bin/sh\n[ \"$1\" = --page ] || exit 1\nprintf '%s' \"$2\" > '"
-                          << result.string() << "'\n";
+    std::ofstream(client)
+        << "#!/bin/sh\n"
+        << "[ \"$1\" = --page ] || exit 1\n"
+        << "if [ \"$3\" = --target ]; then printf '%s:%s' \"$2\" \"$4\" > '"
+        << result.string() << "'; else printf '%s' \"$2\" > '"
+        << result.string() << "'; fi\n";
     std::filesystem::permissions(client, std::filesystem::perms::owner_all);
     char program[] = "modernime-menu-test";
     char disable[] = "--disable=all";
@@ -184,22 +189,27 @@ void testStatusMenu() {
         mode->activate(&context);
         assertTrue(engine.state(&context)->controller().active() && mode->shortText(&context) == "中",
                    "native mode action returns to Chinese");
-        assertTrue(settings->menu() && settings->menu()->actions().size() == 4,
-                   "one-level settings menu has four working destinations");
-        for (const auto *page : {"overview", "dictionary", "clipboard", "diagnostics"}) {
-            auto *action = manager.lookupAction(std::string("modernime-settings-") + page);
+        assertTrue(settings->menu() &&
+                       settings->menu()->actions().size() ==
+                           modernime::fcitx5::settingsShortcuts.size(),
+                   "one-level settings menu exposes all configured destinations");
+        for (const auto &shortcut : modernime::fcitx5::settingsShortcuts) {
+            auto *action = manager.lookupAction(std::string("modernime-settings-") + shortcut.id);
             assertTrue(action && action->id() != 0, "submenu item has a native action identity");
             std::filesystem::remove(result);
             action->activate(&context);
+            const std::string expected = std::string_view(shortcut.target).empty()
+                ? std::string(shortcut.page)
+                : (std::string(shortcut.page) + ":" + shortcut.target);
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             std::string actual;
             do {
                 std::ifstream input(result);
                 std::getline(input, actual);
-                if (actual == page) break;
+                if (actual == expected) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             } while (std::chrono::steady_clock::now() < deadline);
-            assertTrue(actual == page, "menu launches the requested settings page without a shell command");
+            assertTrue(actual == expected, "menu launches the requested settings page without a shell command");
         }
     }
     setenv("PATH", oldPath.c_str(), 1);

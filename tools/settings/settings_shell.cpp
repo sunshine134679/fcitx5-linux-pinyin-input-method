@@ -984,11 +984,10 @@ private:
         const auto validation = model.validation();
         if (!validation.valid) {
             cancelAutoSave();
-            const auto &issue = validation.issues.front();
-            pendingIssueKey = validation.issues.empty() ? std::string{} : issue.key;
+            pendingIssueKey = validation.issues.empty() ? std::string{} : validation.issues.front().key;
             const auto message = validation.issues.empty()
                 ? std::string("当前设置无法保存")
-                : issue.message;
+                : validation.issues.front().message;
             showToast(message, ToastTone::Error,
                       pendingIssueKey.empty() ? ToastAction::Dismiss : ToastAction::FocusIssue,
                       pendingIssueKey.empty() ? "关闭" : "定位", 0);
