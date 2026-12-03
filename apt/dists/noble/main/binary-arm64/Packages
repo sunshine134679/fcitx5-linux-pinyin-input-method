@@ -1,16 +1,16 @@
 Package: modernime
-Version: 0.2.18
+Version: 0.2.19
 Architecture: arm64
 Maintainer: ModernIME Maintainers <sunshine134679@users.noreply.github.com>
-Installed-Size: 69666
+Installed-Size: 69667
 Depends: fcitx5 (>= 5.0.14), libime-bin (>= 1.0.11) | libimecore0 (>= 1.0.11) | libimecore0t64 (>= 1.0.11), libgtk-3-0 (>= 3.24.0) | libgtk-3-0t64 (>= 3.24.0), libpango-1.0-0 (>= 1.44.0), libcairo2 (>= 1.16.0), libsqlite3-0 (>= 3.31.0), liblmdb0 (>= 0.9.24), python3 (>= 3.10), coreutils, ca-certificates, libc-bin, libatk1.0-0t64 (>= 1.12.4), libc6 (>= 2.38), libcairo2 (>= 1.14.0), libfcitx5core7 (>= 5.1.7), libfcitx5utils2 (>= 5.1.7), libgcc-s1 (>= 4.5), libgdk-pixbuf-2.0-0 (>= 2.22.0), libglib2.0-0t64 (>= 2.79.0), libgtk-3-0t64 (>= 3.23.0), libimecore0 (>= 1.1.5), libimepinyin0 (>= 1.1.5), liblmdb0 (>= 0.9.17), libpango-1.0-0 (>= 1.50.3), libpangocairo-1.0-0 (>= 1.14.0), libsqlite3-0 (>= 3.6.11), libstdc++6 (>= 13.1)
 Recommends: fcitx5-chinese-addons, libime-data, libime-data-language-model
 Suggests: fcitx5-config-qt
-Filename: pool/noble/main/m/modernime/modernime_0.2.18_arm64.deb
-Size: 47168594
-MD5sum: 5d695bbcf1081747162aa4f3243f9a24
-SHA1: e58fe67b7b29861ae43cfad11a3d3fbdd28e2512
-SHA256: 80bd50a8947bde755bc66adb00cec2c4fa38caae458039c28ce21f55180176d0
+Filename: pool/noble/main/m/modernime/modernime_0.2.19_arm64.deb
+Size: 47164448
+MD5sum: 7ba61f52374f608c01f895338a49e257
+SHA1: d0216e88760b344713f3872b7bba6e366128b0dc
+SHA256: fe4d163d5d00be3500279846539569a7bcf72a65b6592f1e86b3c28808c8a0fc
 Section: utils
 Priority: optional
 Homepage: https://github.com/sunshine134679/fcitx5-linux-pinyin-input-method
