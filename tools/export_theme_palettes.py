@@ -210,6 +210,8 @@ def build_client_themes(client_keys: list[str]) -> dict[str, dict[str, str]]:
 
     themes = {}
     for key in client_keys:
+        if key == "system":
+            continue
         if key not in rows:
             raise ValueError(f"ClientPalette 里没有主题 {key}")
         row = rows[key]

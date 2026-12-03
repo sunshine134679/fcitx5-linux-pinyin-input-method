@@ -1,6 +1,7 @@
 #pragma once
 
 #include "modernime/settings/overview_model.h"
+#include "modernime/settings/settings_model.h"
 
 #include <functional>
 #include <memory>
@@ -16,6 +17,8 @@ public:
     static constexpr auto pageId = SettingsPageId::Overview;
 
     explicit OverviewPage(
+        SettingsWindowModel &model,
+        std::function<void()> settingsChanged,
         std::function<void(SettingsPageId)> navigate,
         std::function<void(OverviewSetupAction)> setup = {},
         std::function<void()> refresh = {});
@@ -27,6 +30,8 @@ public:
     GtkWidget *widget() const;
     void setSnapshot(const OverviewSnapshot &snapshot);
     void setSetupBusy(bool busy);
+    void refreshSettings();
+    void reopenOnboarding();
 
 private:
     class Impl;

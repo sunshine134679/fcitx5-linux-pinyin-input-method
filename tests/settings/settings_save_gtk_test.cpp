@@ -55,13 +55,22 @@ bool hasLabel(GtkWidget *window, std::string_view expected) {
     }) != nullptr;
 }
 
-void saveWithoutBlocking(GtkWidget *save) {
-    assert(gtk_widget_get_sensitive(save));
-    const auto started = std::chrono::steady_clock::now();
-    gtk_button_clicked(GTK_BUTTON(save));
-    assert(std::chrono::steady_clock::now() - started <
-           std::chrono::milliseconds(250));
-    assert(!gtk_widget_get_sensitive(save));
+std::string currentSettingsHash(const std::filesystem::path &settingsFile) {
+    return std::filesystem::exists(settingsFile)
+               ? modernime::core::computeFileContentHash(settingsFile)
+               : std::string{};
+}
+
+std::string waitForAutoSave(const std::filesystem::path &settingsFile,
+                            std::string_view previousHash, GtkWidget *window) {
+    assert(waitUntil([&] {
+        return std::filesystem::exists(settingsFile) &&
+               modernime::core::computeFileContentHash(settingsFile) != previousHash;
+    }));
+    assert(waitUntil([window] {
+        return hasLabel(window, "✓ 已应用") || hasLabel(window, "✓ 已保存");
+    }));
+    return modernime::core::computeFileContentHash(settingsFile);
 }
 
 } // namespace
@@ -109,32 +118,24 @@ int main(int argc, char **argv) {
                 G_OBJECT(widget), "modernime-settings-target"));
             return target != nullptr && std::string_view(target) == "input-enabled";
         });
-        auto *save = findWidget(window, [](GtkWidget *widget) {
-            if (!GTK_IS_BUTTON(widget)) {
-                return false;
-            }
-            const auto *name = atk_object_get_name(gtk_widget_get_accessible(widget));
-            return name != nullptr && std::string_view(name) == "保存设置";
-        });
-        assert(enabled != nullptr && save != nullptr);
+        assert(enabled != nullptr);
         assert(waitUntil([window] { return hasLabel(window, "ModernIME 正在运行"); }));
         std::ofstream(slowRemote) << "delay\n";
         const bool initial = gtk_switch_get_active(GTK_SWITCH(enabled));
+        const auto started = std::chrono::steady_clock::now();
         gtk_switch_set_active(GTK_SWITCH(enabled), !initial);
-        saveWithoutBlocking(save);
-        const auto firstHash = modernime::core::computeFileContentHash(paths.settingsFile);
+        assert(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(100));
+        const auto firstHash = waitForAutoSave(paths.settingsFile, "", window);
         std::ofstream(paths.runtimeState) << "applied_content_hash=" << firstHash << "\npid=" << getpid() << '\n';
 
-        // A second save while the first probe runs must report the second hash.
+        // A subsequent debounced auto-save while the first probe runs must persist the latest hash.
         gtk_switch_set_active(GTK_SWITCH(enabled), initial);
-        saveWithoutBlocking(save);
-        assert(modernime::core::computeFileContentHash(paths.settingsFile) != firstHash);
-        assert(waitUntil([window] { return hasLabel(window, "已保存，等待输入法读取"); }));
+        const auto secondHash = waitForAutoSave(paths.settingsFile, firstHash, window);
+        assert(secondHash != firstHash);
 
         gtk_switch_set_active(GTK_SWITCH(enabled), !initial);
-        saveWithoutBlocking(save);
+        waitForAutoSave(paths.settingsFile, secondHash, window);
         assert(modernime::core::computeFileContentHash(paths.settingsFile) == firstHash);
-        assert(waitUntil([window] { return hasLabel(window, "已保存并应用"); }));
         gtk_switch_set_active(GTK_SWITCH(enabled), true);
         auto *scheme = findWidget(window, [](GtkWidget *widget) {
             const auto *target = static_cast<const char *>(g_object_get_data(G_OBJECT(widget), "modernime-settings-target"));
@@ -159,19 +160,21 @@ int main(int argc, char **argv) {
             });
         };
         auto *font = targetWidget("candidate-font-family");
-        auto *theme = targetWidget("candidate-theme");
+        auto *themeDark = targetWidget("candidate-theme-dark");
+        auto *themeRose = targetWidget("candidate-theme-rose");
         auto *spacing = targetWidget("candidate-spacing");
         auto *clientTheme = targetWidget("client-theme");
         auto *shape = targetWidget("candidate-shape");
-        assert(font && theme && spacing && clientTheme && shape);
+        assert(font && themeDark && themeRose && spacing && clientTheme && shape);
+        const auto beforeAppearance = currentSettingsHash(paths.settingsFile);
         auto *description = pango_font_description_from_string("DejaVu Sans 20");
         gtk_font_chooser_set_font_desc(GTK_FONT_CHOOSER(font), description);
         pango_font_description_free(description);
         g_signal_emit_by_name(font, "font-set");
-        modernime::settings::setSettingsChoiceActive(theme, 1);
+        gtk_button_clicked(GTK_BUTTON(themeDark));
         modernime::settings::setSettingsChoiceActive(spacing, 0);
         modernime::settings::setSettingsChoiceActive(clientTheme, 2);
-        saveWithoutBlocking(save);
+        const auto afterNight = waitForAutoSave(paths.settingsFile, beforeAppearance, window);
         const auto saved = modernime::core::SettingsStore::load(paths.settingsFile);
         assert(saved.isSuccess());
         assert(saved.settings.clientTheme == "night");
@@ -181,21 +184,24 @@ int main(int argc, char **argv) {
         assert(saved.settings.pinyinScheme == modernime::core::PinyinScheme::Xiaohe);
         for (const auto &option : modernime::core::kFuzzyPinyinOptions)
             assert(!(saved.settings.fuzzyPinyin.*option.member));
-        // Select a swatch through the actual palette row, not only its public setter.
-        auto *paletteRow = findWidget(GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(theme))),
-            [](GtkWidget *widget) {
-                return GTK_IS_RADIO_BUTTON(widget) && GPOINTER_TO_INT(
-                    g_object_get_data(G_OBJECT(widget), "modernime-choice-index")) == 5;
-            });
-        assert(paletteRow);
-        gtk_button_clicked(GTK_BUTTON(paletteRow));
+        // Select a swatch through the actual color swatch tile.
+        gtk_button_clicked(GTK_BUTTON(themeRose));
         modernime::settings::setSettingsChoiceActive(shape, 2);
         modernime::settings::setSettingsChoiceActive(clientTheme, 4);
-        saveWithoutBlocking(save);
+        const auto afterRose = waitForAutoSave(paths.settingsFile, afterNight, window);
         const auto preset = modernime::core::SettingsStore::load(paths.settingsFile);
         assert(preset.isSuccess() && preset.settings.clientTheme == "rose");
         assert(preset.settings.candidateTheme == modernime::core::CandidateTheme::Rose);
         assert(preset.settings.candidateShape == modernime::core::CandidateShape::Capsule);
+
+        // Selecting system client theme persists cleanly as "system".
+        modernime::settings::setSettingsChoiceActive(clientTheme, 7);
+        waitForAutoSave(paths.settingsFile, afterRose, window);
+        assert(modernime::core::SettingsStore::load(paths.settingsFile).settings.clientTheme == "system");
+        modernime::settings::setSettingsChoiceActive(clientTheme, 4);
+        waitUntil([&] {
+            return modernime::core::SettingsStore::load(paths.settingsFile).settings.clientTheme == "rose";
+        });
 
         // Exercise the real native chooser: Chinese coverage filtering, the
         // existing search, viewing all fonts, and cancel preserving settings.
@@ -239,7 +245,6 @@ int main(int argc, char **argv) {
         }
         gtk_dialog_response(GTK_DIALOG(fontDialog), GTK_RESPONSE_CANCEL);
         assert(!gtk_widget_get_visible(fontDialog));
-        assert(!gtk_widget_get_sensitive(save));
         assert(modernime::core::SettingsStore::load(paths.settingsFile).settings.candidateFontFamily == "DejaVu Sans");
     }
     g_object_unref(application);

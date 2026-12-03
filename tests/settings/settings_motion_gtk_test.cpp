@@ -110,9 +110,21 @@ int main(int argc, char **argv) {
         auto *shape = find(window, "candidate-shape");
         auto *length = find(window, "candidate-page-size");
         auto *spacing = find(window, "candidate-spacing");
-        auto *restore = find(window, "放弃修改", true);
-        auto *save = find(window, "保存设置");
-        assert(theme && candidate && shape && length && spacing && restore && save);
+        assert(theme && candidate && shape && length && spacing);
+        const auto activeCandidateTheme = [&] {
+            for (std::size_t i = 0; i < core::kCandidateThemes.size(); ++i) {
+                auto *tile = find(window, "candidate-theme-" + std::string(core::kCandidateThemes[i].key));
+                if (tile && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tile))) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        };
+        const auto selectCandidateTheme = [&](std::size_t index) {
+            auto *tile = find(window, "candidate-theme-" + std::string(core::kCandidateThemes[index].key));
+            assert(tile && GTK_IS_RADIO_BUTTON(tile));
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tile), TRUE);
+        };
         auto *stack = gtk_widget_get_ancestor(theme, GTK_TYPE_STACK);
         assert(stack && wait([&] { return !gtk_stack_get_transition_running(GTK_STACK(stack)); }));
         pointerClick(find(window, "输入习惯"));
@@ -137,7 +149,8 @@ int main(int argc, char **argv) {
         frames(60);
         pointerClick(find(window, "candidate-style-textured"));
         assert(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(find(window, "candidate-style-textured"))));
-        const int originalCandidate = settings::settingsChoiceActive(candidate);
+        const int originalCandidate = activeCandidateTheme();
+        assert(originalCandidate >= 0);
         // Exercise the actual menu selection boundary, including popover cleanup.
         shell.show(settings::SettingsPageId::Candidates, "client-theme");
         frames(60);
@@ -155,8 +168,9 @@ int main(int argc, char **argv) {
         settings::setSettingsChoiceActive(theme, 2); // Retarget, never queue old choices.
         assert(revealing());
         assert(wait([&] { return !revealing(); }));
-        assert(settings::settingsChoiceActive(candidate) == originalCandidate);
-        pointerClick(restore);
+        assert(activeCandidateTheme() == originalCandidate);
+        settings::setSettingsChoiceActive(theme, 0);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(find(window, "candidate-style-standard")), TRUE);
         assert(settings::settingsChoiceActive(theme) == 0 && revealing());
         assert(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(find(window, "candidate-style-standard"))));
         assert(wait([&] { return !revealing(); }));
@@ -170,18 +184,18 @@ int main(int argc, char **argv) {
             assert(wait([&] { return !revealing(); }));
             frames(30);
             record(std::string(core::kClientThemes[i].key));
-            assert(settings::settingsChoiceActive(candidate) == originalCandidate);
+            assert(activeCandidateTheme() == originalCandidate);
         }
         settings::setSettingsChoiceActive(theme, 2);
         assert(revealing());
         if (!captures.empty()) { frames(70); record("高对比-切出中间帧"); }
         assert(wait([&] { return !revealing(); }));
         for (std::size_t i = 0; i < core::kCandidateThemes.size(); ++i) {
-            settings::setSettingsChoiceActive(candidate, static_cast<int>(i));
+            selectCandidateTheme(i);
             frames(230);
             assert(settings::settingsChoiceActive(theme) == 2);
         }
-        settings::setSettingsChoiceActive(candidate, 0);
+        selectCandidateTheme(0);
         frames(230);
         record("深海夜界面-浅色候选栏");
         settings::setSettingsChoiceActive(shape, 2);
@@ -219,12 +233,17 @@ int main(int argc, char **argv) {
         frames(270);
         record("搜索定位");
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(find(window, "candidate-style-textured")), TRUE);
-        pointerClick(save);
-        const auto saved = core::SettingsStore::load(paths.settingsFile);
-        assert(saved.isSuccess() && saved.settings.clientTheme == "lavender");
-        assert(saved.settings.candidateTheme == core::CandidateTheme::Light);
-        assert(saved.settings.candidateStyle == core::CandidateStyle::Textured);
-        assert(!gtk_widget_get_sensitive(save) && find(window, "✓ 所有设置已保存"));
+        assert(wait([&] {
+            if (!std::filesystem::exists(paths.settingsFile)) {
+                return false;
+            }
+            const auto loaded = core::SettingsStore::load(paths.settingsFile);
+            return loaded.isSuccess() &&
+                   loaded.settings.clientTheme == "lavender" &&
+                   loaded.settings.candidateTheme == core::CandidateTheme::Light &&
+                   loaded.settings.candidateStyle == core::CandidateStyle::Textured;
+        }));
+        assert(find(window, "settings-toast-text") != nullptr);
         shell.show(settings::SettingsPageId::Updates, "updates-copy-command");
         frames(250);
         auto *checkUpdate = find(window, "updates-check");

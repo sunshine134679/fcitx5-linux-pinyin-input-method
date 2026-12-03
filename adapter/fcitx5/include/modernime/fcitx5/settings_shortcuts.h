@@ -11,16 +11,20 @@
 namespace modernime::fcitx5 {
 
 struct SettingsShortcut {
+    const char *id;
     const char *page;
+    const char *target;
     const char *label;
     const char *icon;
 };
 
 inline constexpr std::array settingsShortcuts{
-    SettingsShortcut{"overview", "ModernIME 设置", "preferences-system-symbolic"},
-    SettingsShortcut{"dictionary", "个人词典", "accessories-dictionary-symbolic"},
-    SettingsShortcut{"clipboard", "剪贴板历史", "edit-paste-symbolic"},
-    SettingsShortcut{"diagnostics", "系统与诊断", "utilities-system-monitor-symbolic"},
+    SettingsShortcut{"candidates", "candidates", "", "外观与皮肤", "preferences-desktop-theme-symbolic"},
+    SettingsShortcut{"dictionary", "dictionary", "", "我的词语", "accessories-dictionary-symbolic"},
+    SettingsShortcut{"clipboard", "clipboard", "", "剪贴板历史", "edit-paste-symbolic"},
+    SettingsShortcut{"symbols", "input", "symbol-browser", "符号与表情", "face-smile-symbolic"},
+    SettingsShortcut{"overview", "overview", "", "ModernIME 设置", "preferences-system-symbolic"},
+    SettingsShortcut{"updates", "updates", "", "检查更新", "software-update-available-symbolic"},
 };
 
 // Resolve beside the loaded addon so a relocated installation opens its own
@@ -44,8 +48,14 @@ inline std::string settingsExecutable(const void *moduleAnchor) {
     return "modernime-settings";
 }
 
-inline void openSettingsPage(std::string_view page, const void *moduleAnchor) {
-    fcitx::startProcess({settingsExecutable(moduleAnchor), "--page", std::string(page)});
+inline void openSettingsPage(std::string_view page, const void *moduleAnchor,
+                             std::string_view target = {}) {
+    if (target.empty()) {
+        fcitx::startProcess({settingsExecutable(moduleAnchor), "--page", std::string(page)});
+    } else {
+        fcitx::startProcess({settingsExecutable(moduleAnchor), "--page", std::string(page),
+                             "--target", std::string(target)});
+    }
 }
 
 } // namespace modernime::fcitx5

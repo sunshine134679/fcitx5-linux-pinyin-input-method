@@ -64,6 +64,8 @@ std::vector<SettingsChange> SettingsWindowModel::changes() const {
     add(&S::englishDefinitionEnabled, "候选与外观", "英文释义");
     add(&S::candidatePins, "候选与外观", "候选置顶规则");
     add(&S::clientTheme, "候选与外观", "界面主题");
+    add(&S::syncCandidateTheme, "候选与外观", "候选配色跟随界面");
+    add(&S::onboardingCompleted, "工作台", "首次引导");
     add(&S::clipboardEnabled, "剪贴板", "剪贴板历史");
     add(&S::clipboardTrigger, "剪贴板", "剪贴板触发键");
     if (result.empty() && defaultsEdited_) result.push_back({"维护", "写入默认设置"});

@@ -287,6 +287,10 @@ std::string computeSettingsHash(const ModernIMESettings &settings) {
            << '\n'
            << "input.toggle_key=" << settings.toggleKey << '\n'
            << "appearance.client_theme=" << settings.clientTheme << '\n'
+           << "appearance.sync_candidate_theme="
+           << (settings.syncCandidateTheme ? "true" : "false") << '\n'
+           << "client.onboarding_completed="
+           << (settings.onboardingCompleted ? "true" : "false") << '\n'
            << "candidate.page_size=" << settings.candidatePageSize << '\n'
            << "candidate.font_size=" << settings.candidateFontSize << '\n'
            << "candidate.font_family=" << settings.candidateFontFamily << '\n'
@@ -442,6 +446,7 @@ SettingsLoadResult SettingsStore::load(const std::filesystem::path &path) {
         std::istringstream input(buffer);
         std::string line;
         std::size_t lineNumber = 0;
+        bool hasOnboardingKey = false;
         while (std::getline(input, line)) {
             ++lineNumber;
             if (!line.empty() && line.back() == '\r') {
@@ -481,6 +486,11 @@ SettingsLoadResult SettingsStore::load(const std::filesystem::path &path) {
                     result.settings.clientTheme = value;
                     parsed = true;
                 }
+            } else if (key == "appearance.sync_candidate_theme") {
+                parsed = parseBoolean(value, result.settings.syncCandidateTheme);
+            } else if (key == "client.onboarding_completed") {
+                hasOnboardingKey = true;
+                parsed = parseBoolean(value, result.settings.onboardingCompleted);
             } else if (key == "input.enabled") {
                 parsed = parseBoolean(value, result.settings.inputEnabled);
             } else if (key == "input.default_mode") {
@@ -624,6 +634,9 @@ SettingsLoadResult SettingsStore::load(const std::filesystem::path &path) {
                 diagnostic(result, lineNumber, "invalid value for '" + key + "'");
             }
         }
+        if (!hasOnboardingKey) {
+            result.settings.onboardingCompleted = true;
+        }
         return result;
     }
     return result;
@@ -756,6 +769,10 @@ SettingsSaveResult SettingsStore::saveWithResult(
         dynamicKeys.push_back(name);
     }
     knownSettings["appearance.client_theme"] = settings.clientTheme;
+    knownSettings["appearance.sync_candidate_theme"] =
+        settings.syncCandidateTheme ? "true" : "false";
+    knownSettings["client.onboarding_completed"] =
+        settings.onboardingCompleted ? "true" : "false";
     knownSettings["candidate.page_size"] =
         std::to_string(settings.candidatePageSize);
     knownSettings["candidate.font_size"] =
@@ -839,7 +856,8 @@ SettingsSaveResult SettingsStore::saveWithResult(
         "pinyin.fuzzy_z_zh", "pinyin.fuzzy_c_ch", "pinyin.fuzzy_s_sh",
         "pinyin.fuzzy_l_n", "pinyin.fuzzy_en_eng", "pinyin.fuzzy_in_ing",
         "pinyin.typo_correction", "pinyin.dynamic_preedit_separator",
-        "appearance.client_theme", "candidate.page_size", "candidate.font_size",
+        "appearance.client_theme", "appearance.sync_candidate_theme",
+        "client.onboarding_completed", "candidate.page_size", "candidate.font_size",
         "candidate.font_family", "candidate.theme", "candidate.shape", "candidate.style", "candidate.spacing",
         "candidate.number_selection", "candidate.arrow_navigation",
         "candidate.page_navigation", "punctuation.enabled",

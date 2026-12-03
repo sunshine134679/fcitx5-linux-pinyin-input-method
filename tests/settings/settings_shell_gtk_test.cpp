@@ -425,33 +425,6 @@ gboolean confirmVisibleMessageDialog(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
-struct MessageResultProbe final {
-    std::string expected;
-    int response = GTK_RESPONSE_CLOSE;
-    bool ran = false;
-    std::chrono::steady_clock::time_point deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(5);
-};
-
-gboolean inspectMessageResult(gpointer data) {
-    auto &probe = *static_cast<MessageResultProbe *>(data);
-    auto *windows = gtk_window_list_toplevels();
-    GtkWidget *dialog = nullptr;
-    for (auto *item = windows; item && !dialog; item = item->next) {
-        auto *candidate = GTK_WIDGET(item->data);
-        if (GTK_IS_MESSAGE_DIALOG(candidate) && gtk_widget_get_mapped(candidate) &&
-            findLabelText(candidate, probe.expected)) dialog = candidate;
-    }
-    g_list_free(windows);
-    if (!dialog) {
-        assert(std::chrono::steady_clock::now() < probe.deadline);
-        return G_SOURCE_CONTINUE;
-    }
-    probe.ran = true;
-    gtk_dialog_response(GTK_DIALOG(dialog), probe.response);
-    return G_SOURCE_REMOVE;
-}
-
 struct CloseApplicationProbe final {
     modernime::core::SettingsPaths paths;
     std::unique_ptr<modernime::settings::SettingsShell> shell;
@@ -588,13 +561,25 @@ int main(int argc, char **argv) {
 
         auto *search =
             findAccessibleWidget(window, GTK_TYPE_SEARCH_ENTRY, "搜索设置");
-        auto *save = findAccessibleWidget(window, GTK_TYPE_BUTTON, "保存设置");
-        assert(search != nullptr && save != nullptr);
+        assert(search != nullptr);
+        assert(!gtk_widget_has_focus(search));
+        assert(findAccessibleWidget(window, GTK_TYPE_BUTTON, "保存设置") == nullptr);
+
+        // Fresh users see the 3-step onboarding card and can skip it persistently.
+        auto *onboardingCard = findTarget(window, "overview-onboarding");
+        auto *onboardingSkip = findTarget(window, "overview-onboarding-skip");
+        assert(onboardingCard && onboardingSkip && gtk_widget_get_visible(onboardingCard));
+        gtk_button_clicked(GTK_BUTTON(onboardingSkip));
+        assert(waitUntil([&] {
+            return !gtk_widget_get_visible(onboardingCard) &&
+                   std::filesystem::exists(paths.settingsFile) &&
+                   modernime::core::SettingsStore::load(paths.settingsFile).settings.onboardingCompleted;
+        }));
 
         // The overview activates an already loaded method without restarting it.
         GtkWidget *activate = nullptr;
         assert(waitUntil([&] {
-            activate = findAccessibleWidget(window, GTK_TYPE_BUTTON, "启用 ModernIME");
+            activate = findTarget(window, "overview-setup-action");
             return activate && gtk_widget_get_mapped(activate) && gtk_widget_get_sensitive(activate);
         }));
         gtk_button_clicked(GTK_BUTTON(activate));
@@ -603,17 +588,21 @@ int main(int argc, char **argv) {
                    findLabelText(window, "ModernIME 正在运行") != nullptr;
         }));
         assert(!std::filesystem::exists(fcitxLog));
+        assert(findTarget(window, "overview-sandbox") != nullptr);
         assert(findAccessibleWidget(window, GTK_TYPE_ENTRY, "试输入") == nullptr);
-        auto *oldSummary = findLabelText(window, "ModernIME 正在运行");
-        bool refreshed = false;
-        g_object_weak_ref(G_OBJECT(oldSummary), +[](gpointer data, GObject *) {
-            *static_cast<bool *>(data) = true;
-        }, &refreshed);
         auto *refreshOverview = findAccessibleWidget(window, GTK_TYPE_BUTTON, "重新检查输入状态");
         assert(refreshOverview != nullptr);
+        std::filesystem::remove(activationState);
         gtk_button_clicked(GTK_BUTTON(refreshOverview));
-        assert(waitUntil([&] { return refreshed; }));
-        assert(findAccessibleWidget(window, GTK_TYPE_ENTRY, "试输入") == nullptr);
+        assert(waitUntil([window] {
+            return findLabelText(window, "ModernIME 未在当前应用激活") != nullptr;
+        }));
+        gtk_button_clicked(GTK_BUTTON(activate));
+        assert(waitUntil([&] {
+            return std::filesystem::exists(activationState) &&
+                   findLabelText(window, "ModernIME 正在运行") != nullptr;
+        }));
+        assert(findTarget(window, "overview-sandbox") != nullptr);
 
         // Selected navigation text remains readable on its solid plate on focus and hover.
         shell.show(modernime::settings::SettingsPageId::Overview);
@@ -713,8 +702,9 @@ int main(int argc, char **argv) {
         assert(pageSize != nullptr && GTK_IS_MENU_BUTTON(pageSize));
         assert(preview != nullptr && GTK_IS_DRAWING_AREA(preview));
         auto *example = findTarget(window, "candidate-preview-example");
-        auto *summary = findTarget(window, "candidate-preview-summary");
-        assert(example != nullptr && summary != nullptr);
+        auto *roseTile = findTarget(window, "candidate-theme-rose");
+        auto *syncTheme = findTarget(window, "sync-candidate-theme");
+        assert(example != nullptr && roseTile != nullptr && syncTheme != nullptr);
         const int originalSize = modernime::settings::settingsChoiceActive(pageSize);
         const int originalFont = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(candidateFont));
         const bool originalNumbers = gtk_switch_get_active(GTK_SWITCH(numbers));
@@ -722,52 +712,49 @@ int main(int argc, char **argv) {
         modernime::settings::setSettingsChoiceActive(pageSize, 6);
         modernime::settings::setSettingsChoiceActive(example, 0);
         drainEvents();
-        assert(std::string_view(gtk_label_get_text(GTK_LABEL(summary))).find("当前页 9 个") != std::string_view::npos);
         assert(waitUntil([preview] {
             return gtk_widget_get_mapped(preview) && gtk_widget_get_allocated_width(preview) > 1;
         }));
         const int singleWidth = gtk_widget_get_allocated_width(preview);
-        auto *scaleHint = findTarget(window, "candidate-preview-scale");
-        assert(scaleHint != nullptr);
-        // The established 20pt / 9-item bar is 614 logical pixels wide.
-        // The hint must describe the actual allocated display, not a fixed ratio.
         assert(singleWidth < 614);
-        const auto smallPercent = std::to_string((singleWidth * 100 + 307) / 614) + "%";
-        assert(std::string_view(gtk_label_get_text(GTK_LABEL(scaleHint))).find(smallPercent) != std::string_view::npos);
-        const bool editedBeforeResize = gtk_widget_get_sensitive(save);
         gtk_window_resize(GTK_WINDOW(window), 980, 720);
-        assert(waitUntil([preview, scaleHint] {
-            return gtk_widget_get_allocated_width(preview) >= 614 &&
-                std::string_view(gtk_label_get_text(GTK_LABEL(scaleHint))).find("100%") != std::string_view::npos;
+        assert(waitUntil([preview] {
+            return gtk_widget_get_allocated_width(preview) >= 614;
         }));
-        assert(gtk_widget_get_sensitive(save) == editedBeforeResize);
         assert(gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(candidateFont)) == 20);
         assert(modernime::settings::settingsChoiceActive(pageSize) == 6);
         gtk_window_resize(GTK_WINDOW(window), 720, 520);
-        assert(waitUntil([preview, scaleHint, singleWidth, smallPercent] {
-            return gtk_widget_get_allocated_width(preview) == singleWidth &&
-                std::string_view(gtk_label_get_text(GTK_LABEL(scaleHint))).find(smallPercent) != std::string_view::npos;
+        assert(waitUntil([preview, singleWidth] {
+            return gtk_widget_get_allocated_width(preview) == singleWidth;
         }));
         modernime::settings::setSettingsChoiceActive(example, 1);
         drainEvents();
-        assert(std::string_view(gtk_label_get_text(GTK_LABEL(summary))).find("当前页 7 个") != std::string_view::npos);
         assert(gtk_widget_get_allocated_width(preview) == singleWidth);
         const auto *description = atk_object_get_description(gtk_widget_get_accessible(preview));
         assert(description != nullptr && std::string_view(description).find("7.逆号") != std::string_view::npos);
         assert(std::string_view(description).find("8.") == std::string_view::npos);
         modernime::settings::setSettingsChoiceActive(pageSize, 0);
-        assert(std::string_view(gtk_label_get_text(GTK_LABEL(summary))).find("当前页 3 个") != std::string_view::npos);
         modernime::settings::setSettingsChoiceActive(pageSize, 6);
         gtk_spin_button_set_value(GTK_SPIN_BUTTON(candidateFont), 28);
-        // At 28pt / 9 items the established unscaled width is 858 pixels.
-        const auto largeFontPercent = std::to_string((singleWidth * 100 + 429) / 858) + "%";
-        assert(std::string_view(gtk_label_get_text(GTK_LABEL(scaleHint))).find(largeFontPercent) != std::string_view::npos);
         gtk_switch_set_active(GTK_SWITCH(numbers), FALSE);
-        assert(std::string_view(gtk_label_get_text(GTK_LABEL(summary))).find("当前页 7 个") != std::string_view::npos);
         // Number selection changes keyboard behavior, not the real bar's labels.
         modernime::settings::setSettingsChoiceActive(pageSize, originalSize);
         gtk_spin_button_set_value(GTK_SPIN_BUTTON(candidateFont), originalFont);
         gtk_switch_set_active(GTK_SWITCH(numbers), originalNumbers);
+
+        // Select through the swatch grid and sync toggle, then restore.
+        gtk_button_clicked(GTK_BUTTON(roseTile));
+        assert(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(roseTile)));
+        gtk_switch_set_active(GTK_SWITCH(syncTheme), TRUE);
+        assert(waitUntil([&] {
+            const auto loaded = modernime::core::SettingsStore::load(paths.settingsFile);
+            return loaded.isSuccess() && loaded.settings.syncCandidateTheme;
+        }));
+        gtk_switch_set_active(GTK_SWITCH(syncTheme), FALSE);
+        assert(waitUntil([&] {
+            const auto loaded = modernime::core::SettingsStore::load(paths.settingsFile);
+            return loaded.isSuccess() && !loaded.settings.syncCandidateTheme;
+        }));
 
         // Select through the actual popover, not only its programmatic value API.
         modernime::settings::setSettingsChoiceActive(example, 1);
@@ -834,10 +821,9 @@ int main(int argc, char **argv) {
         dispatchKey(window, GDK_KEY_Shift_L, GdkModifierType{});
         assert(std::string_view(gtk_button_get_label(GTK_BUTTON(toggleKey))) == "Shift");
         assert(!gtk_style_context_has_class(gtk_widget_get_style_context(toggleKey), "error"));
-        assert(gtk_widget_get_sensitive(save));
-        gtk_button_clicked(GTK_BUTTON(save));
-        assert(!gtk_widget_get_sensitive(save));
-        assert(modernime::core::SettingsStore::load(paths.settingsFile).settings.toggleKey == "Shift_L");
+        assert(waitUntil([&] {
+            return modernime::core::SettingsStore::load(paths.settingsFile).settings.toggleKey == "Shift_L";
+        }));
         shell.show(modernime::settings::SettingsPageId::Input, "toggle-key");
         assert(std::string_view(gtk_button_get_label(GTK_BUTTON(toggleKey))) == "Shift");
         // Restore the default combination through the real recording control.
@@ -845,7 +831,9 @@ int main(int argc, char **argv) {
         gtk_widget_grab_focus(toggleKey);
         dispatchKey(window, GDK_KEY_space, GdkModifierType(GDK_CONTROL_MASK | GDK_SHIFT_MASK));
         assert(std::string_view(gtk_button_get_label(GTK_BUTTON(toggleKey))) == "Ctrl+Shift+Space");
-        gtk_button_clicked(GTK_BUTTON(save));
+        assert(waitUntil([&] {
+            return modernime::core::SettingsStore::load(paths.settingsFile).settings.toggleKey == "Ctrl+Shift+Space";
+        }));
 
         const bool initialInputEnabled = gtk_switch_get_active(GTK_SWITCH(inputEnabled));
         gtk_switch_set_active(GTK_SWITCH(inputEnabled), FALSE);
@@ -1008,13 +996,13 @@ int main(int argc, char **argv) {
 
         gtk_switch_set_active(GTK_SWITCH(inputEnabled),
                                      !initialInputEnabled);
-        drainEvents();
-        assert(gtk_widget_get_sensitive(save));
+        assert(waitUntil([&] {
+            return std::filesystem::exists(paths.settingsFile) &&
+                   modernime::core::SettingsStore::load(paths.settingsFile).settings.inputEnabled ==
+                       !initialInputEnabled;
+        }));
         gtk_widget_grab_focus(inputEnabled);
         assert(gtk_widget_has_focus(inputEnabled));
-        dispatchKey(window, GDK_KEY_Return, GDK_CONTROL_MASK);
-        assert(std::filesystem::exists(paths.settingsFile));
-        assert(!gtk_widget_get_sensitive(save));
 
         shell.show(modernime::settings::SettingsPageId::Diagnostics);
         auto *raceReload = findTarget(window, "diagnostics-reload");
@@ -1027,14 +1015,49 @@ int main(int argc, char **argv) {
                    "input-enabled");
         gtk_switch_set_active(GTK_SWITCH(inputEnabled),
                                      initialInputEnabled);
-        drainEvents();
-        assert(gtk_widget_get_sensitive(save));
-        gtk_button_clicked(GTK_BUTTON(save));
-        assert(!gtk_widget_get_sensitive(save));
+        assert(waitUntil([&] {
+            return modernime::core::SettingsStore::load(paths.settingsFile).settings.inputEnabled ==
+                   initialInputEnabled;
+        }));
         assert(waitUntil(
             [raceReload] { return gtk_widget_get_sensitive(raceReload); }));
-        assert(findLabelText(window,
-                             "已保存，应用状态待确认") != nullptr);
+
+        // Maintenance menu: restore defaults + toast undo + reopen onboarding.
+        auto *moreButton = findTarget(window, "maintenance-more");
+        assert(moreButton != nullptr && GTK_IS_MENU_BUTTON(moreButton));
+        auto *morePopover = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(moreButton)));
+        assert(morePopover != nullptr);
+        auto *restoreDefaults = findAccessibleWidget(morePopover, GTK_TYPE_MODEL_BUTTON, "恢复默认设置");
+        auto *reopenGuide = findAccessibleWidget(morePopover, GTK_TYPE_MODEL_BUTTON, "重新打开新手引导");
+        assert(restoreDefaults != nullptr && reopenGuide != nullptr);
+        gtk_button_clicked(GTK_BUTTON(moreButton));
+        assert(waitUntil([morePopover] { return gtk_widget_get_mapped(morePopover); }));
+        ConfirmationProbe defaultsConfirm;
+        g_timeout_add(10, confirmVisibleMessageDialog, &defaultsConfirm);
+        gtk_button_clicked(GTK_BUTTON(restoreDefaults));
+        assert(defaultsConfirm.ran);
+        assert(waitUntil([&] {
+            return findLabelText(window, "已恢复默认设置") != nullptr &&
+                   !modernime::core::SettingsStore::load(paths.settingsFile).settings.onboardingCompleted;
+        }));
+        auto *toastAction = findTarget(window, "settings-toast-action");
+        assert(toastAction != nullptr && gtk_widget_get_visible(toastAction));
+        gtk_button_clicked(GTK_BUTTON(toastAction));
+        assert(waitUntil([&] {
+            return findLabelText(window, "已撤销恢复默认") != nullptr &&
+                   modernime::core::SettingsStore::load(paths.settingsFile).settings.onboardingCompleted;
+        }));
+        gtk_button_clicked(GTK_BUTTON(moreButton));
+        assert(waitUntil([morePopover] { return gtk_widget_get_mapped(morePopover); }));
+        gtk_button_clicked(GTK_BUTTON(reopenGuide));
+        assert(waitUntil([&] {
+            return gtk_widget_get_visible(findTarget(window, "overview-onboarding"));
+        }));
+        gtk_button_clicked(GTK_BUTTON(findTarget(window, "overview-onboarding-skip")));
+        assert(waitUntil([&] {
+            return !gtk_widget_get_visible(findTarget(window, "overview-onboarding")) &&
+                   modernime::core::SettingsStore::load(paths.settingsFile).settings.onboardingCompleted;
+        }));
 
         shell.show(modernime::settings::SettingsPageId::Dictionary);
         drainEvents();
@@ -1464,23 +1487,16 @@ int main(int argc, char **argv) {
         const std::string longError = "下载未完成：\nusage: update-helper.py download\n" + std::string(600, 'x');
         window.presentError(longError);
         drainEvents();
-        auto *notice = findTarget(winWidget, "settings-task-status");
-        assert(GTK_IS_LABEL(notice));
-        assert(gtk_label_get_single_line_mode(GTK_LABEL(notice)));
-        assert(std::string_view(gtk_label_get_text(GTK_LABEL(notice))).find('\n') == std::string_view::npos);
-        auto *detailsButton = findAccessibleWidget(winWidget, GTK_TYPE_BUTTON, "查看操作结果");
-        assert(detailsButton && gtk_widget_get_mapped(detailsButton));
-        MessageResultProbe resultProbe{longError};
-        g_timeout_add(10, inspectMessageResult, &resultProbe);
-        gtk_button_clicked(GTK_BUTTON(detailsButton));
-        assert(resultProbe.ran);
-        assert(!std::string_view(gtk_label_get_text(GTK_LABEL(notice))).empty());
-        MessageResultProbe clearProbe{longError, GTK_RESPONSE_APPLY};
-        g_timeout_add(10, inspectMessageResult, &clearProbe);
-        gtk_button_clicked(GTK_BUTTON(detailsButton));
-        assert(clearProbe.ran);
-        assert(std::string_view(gtk_label_get_text(GTK_LABEL(notice))).empty());
-        assert(!gtk_widget_get_visible(detailsButton));
+        auto *toastText = findTarget(winWidget, "settings-toast-text");
+        assert(GTK_IS_LABEL(toastText));
+        assert(gtk_widget_get_visible(toastText));
+        assert(gtk_label_get_single_line_mode(GTK_LABEL(toastText)));
+        assert(std::string_view(gtk_label_get_text(GTK_LABEL(toastText))).find('\n') == std::string_view::npos);
+        assert(!std::string_view(gtk_label_get_text(GTK_LABEL(toastText))).empty());
+        window.presentError("");
+        assert(waitUntil([toastText] {
+            return !gtk_widget_is_visible(toastText);
+        }));
     }
 
     CloseApplicationProbe closeProbe;

@@ -19,7 +19,7 @@ constexpr SettingsWindowSize settingsMinimumWindowSize() {
 }
 
 constexpr auto settingsActionLabels() {
-    return std::array<std::string_view, 2>{"放弃修改", "保存设置"};
+    return std::array<std::string_view, 2>{"撤销", "重试"};
 }
 
 constexpr auto settingsClipboardActionLabels() {
@@ -27,8 +27,8 @@ constexpr auto settingsClipboardActionLabels() {
 }
 
 constexpr auto settingsRuntimeStatusLabels() {
-    return std::array<std::string_view, 4>{"fcitx5-remote", "Fcitx5 服务",
-                                          "当前输入法", "ModernIME"};
+    return std::array<std::string_view, 4>{"通信接口", "输入法服务",
+                                          "当前输入法", "ModernIME 状态"};
 }
 
 constexpr auto settingsPageSurfaceStyleClasses() {
@@ -40,7 +40,7 @@ constexpr auto settingsPageSurfaceStyleClasses() {
 
 constexpr auto settingsKeyboardShortcuts() {
     return std::array<std::string_view, 3>{"<Primary>f",
-                                          "<Primary>Return", "Escape"};
+                                          "<Primary>z", "Escape"};
 }
 
 } // namespace modernime::settings

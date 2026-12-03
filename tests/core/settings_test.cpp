@@ -168,6 +168,27 @@ void testClientThemeRoundTrip() {
                "candidate style participates in runtime application identity");
     shaped.candidateStyle = static_cast<modernime::core::CandidateStyle>(99);
     assertTrue(!modernime::core::validateSettings(shaped).valid, "unknown candidate style cannot be saved");
+
+    auto systemTheme = modernime::core::defaultSettings();
+    systemTheme.clientTheme = "system";
+    systemTheme.syncCandidateTheme = true;
+    systemTheme.onboardingCompleted = true;
+    assertTrue(modernime::core::validateSettings(systemTheme).valid,
+               "system theme and appearance sync settings validate");
+    assertTrue(modernime::core::SettingsStore::save(path, systemTheme, &error),
+               "system theme saves: " + error);
+    const auto reloadedSystem = modernime::core::SettingsStore::load(path);
+    assertTrue(reloadedSystem.isSuccess() && reloadedSystem.settings == systemTheme,
+               "system theme, syncCandidateTheme and onboardingCompleted round-trip");
+
+    const auto legacyPath = testDirectory() / "legacy-settings.conf";
+    {
+        std::ofstream legacyOut(legacyPath);
+        legacyOut << "appearance.client_theme=blue\n";
+    }
+    const auto legacyLoaded = modernime::core::SettingsStore::load(legacyPath);
+    assertTrue(legacyLoaded.isSuccess() && legacyLoaded.settings.onboardingCompleted,
+               "existing config without client.onboarding_completed defaults onboardingCompleted to true");
 }
 
 void testDiagnosticsAndPerKeyFallback() {

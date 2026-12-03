@@ -90,11 +90,11 @@ public:
         refreshButton = button(searchRow, "刷新", "learning-record-refresh", +[](GtkButton *, gpointer data) {
             static_cast<Impl *>(data)->refresh();
         });
-        pruneStaleButton = button(searchRow, "清理旧单次", "learning-prune-stale", +[](GtkButton *, gpointer data) {
+        pruneStaleButton = button(searchRow, "清理低频词", "learning-prune-stale", +[](GtkButton *, gpointer data) {
             static_cast<Impl *>(data)->confirmPruneStale();
         });
         gtk_widget_set_tooltip_text(pruneStaleButton,
-            "保留高频习惯词、7天内记录和已屏蔽词，清理长期未用或曾误触撤销的孤立单次记录");
+            "保留高频习惯词、7天内记录和已屏蔽词，清理长期未用的孤立单次记录");
         gtk_box_pack_start(GTK_BOX(root), searchRow, FALSE, FALSE, 4);
         suppressedOnly = gtk_check_button_new_with_label("仅显示屏蔽记录");
         target(suppressedOnly, "learning-record-suppressed-only");
@@ -206,7 +206,7 @@ public:
         gtk_label_set_lines(GTK_LABEL(detailLabel), 2);
         gtk_box_pack_start(GTK_BOX(selectionBar), detailLabel, TRUE, TRUE, 0);
         auto *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        forgetButton = button(actions, "忘记", "learning-forget", +[](GtkButton *, gpointer data) {
+        forgetButton = button(actions, "忘记偏好", "learning-forget", +[](GtkButton *, gpointer data) {
             static_cast<Impl *>(data)->confirmForget();
         });
         gtk_style_context_add_class(gtk_widget_get_style_context(forgetButton), "destructive-action");
@@ -217,8 +217,6 @@ public:
         });
         gtk_box_pack_start(GTK_BOX(selectionBar), actions, FALSE, FALSE, 0);
         gtk_widget_show_all(selectionBar);
-        gtk_widget_set_no_show_all(selectionBar, TRUE);
-        gtk_widget_hide(selectionBar);
         gtk_box_pack_start(GTK_BOX(root), selectionBar, FALSE, FALSE, 0);
         operationState = label("");
         target(operationState, "learning-record-operation-status");
@@ -297,19 +295,25 @@ public:
         gtk_widget_set_sensitive(list, ready());
         gtk_widget_set_sensitive(previous, ready() && offset != 0);
         gtk_widget_set_sensitive(next, ready() && offset + pageSize < total && offset + pageSize <= maximumOffset);
+        gtk_widget_set_visible(previous, total > pageSize);
+        gtk_widget_set_visible(next, total > pageSize);
         gtk_widget_set_sensitive(forgetButton, ready() && selected.has_value());
         gtk_widget_set_sensitive(unsuppress, ready() && selected && selected->suppressed);
+        gtk_widget_set_visible(forgetButton, selected.has_value());
+        gtk_widget_set_visible(unsuppress, selected.has_value() && selected->suppressed);
         std::string details;
         std::string metadata;
         if (selected) {
-            details = selected->identity.phrase + "（" + selected->identity.pinyin + "）\n最近选用：" + selectedTime(selected->lastSelectedMs);
+            details = selected->identity.phrase + "（" + selected->identity.pinyin + "）· 最近选用：" + selectedTime(selected->lastSelectedMs);
             metadata = "使用场景：" + std::to_string(selected->contextCount) +
                 "　降低推荐次数：" + std::to_string(selected->negativeFeedback);
+        } else {
+            details = records.empty() ? "" : "点击上方任意词条可忘记偏好或解除屏蔽";
         }
         gtk_label_set_text(GTK_LABEL(detailLabel), details.c_str());
-        gtk_widget_set_tooltip_text(detailLabel, (details + "\n" + metadata).c_str());
+        gtk_widget_set_tooltip_text(detailLabel, metadata.empty() ? nullptr : (details + "\n" + metadata).c_str());
         setAccessibleWidgetText(detailLabel, details, metadata);
-        gtk_widget_set_visible(selectionBar, selected.has_value());
+        gtk_widget_set_visible(selectionBar, !records.empty());
         if (loading) gtk_label_set_text(GTK_LABEL(state), "正在读取学习记录…");
         else if (!readError.empty()) gtk_label_set_text(GTK_LABEL(state), readError.c_str());
         else {

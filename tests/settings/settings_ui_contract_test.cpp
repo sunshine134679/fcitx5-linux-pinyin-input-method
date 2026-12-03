@@ -31,9 +31,9 @@ int main() {
                "diagnostics uses approved copy");
 
     const auto actions = modernime::settings::settingsActionLabels();
-    assertTrue(actions.size() == 2, "all bottom bar actions are declared");
-    assertTrue(actions[0] == "放弃修改" && actions[1] == "保存设置",
-               "bottom bar actions follow the approved order");
+    assertTrue(actions.size() == 2, "all toast actions are declared");
+    assertTrue(actions[0] == "撤销" && actions[1] == "重试",
+               "toast actions follow the approved order");
 
     const auto defaultSize = modernime::settings::settingsDefaultWindowSize();
     assertTrue(defaultSize.width == 980 && defaultSize.height == 720,
@@ -55,10 +55,10 @@ int main() {
         modernime::settings::settingsRuntimeStatusLabels();
     assertTrue(runtimeLabels.size() == 4,
                "runtime page exposes all four status dimensions");
-    assertTrue(runtimeLabels[0] == "fcitx5-remote" &&
-                   runtimeLabels[1] == "Fcitx5 服务" &&
+    assertTrue(runtimeLabels[0] == "通信接口" &&
+                   runtimeLabels[1] == "输入法服务" &&
                    runtimeLabels[2] == "当前输入法" &&
-                   runtimeLabels[3] == "ModernIME",
+                   runtimeLabels[3] == "ModernIME 状态",
                "runtime status labels have clear semantics");
 
     const auto pageClasses =
@@ -73,8 +73,8 @@ int main() {
     const auto shortcuts = modernime::settings::settingsKeyboardShortcuts();
     assertTrue(shortcuts.size() == 3, "all global keyboard shortcuts are declared");
     assertTrue(shortcuts[0] == "<Primary>f" &&
-                   shortcuts[1] == "<Primary>Return" &&
+                   shortcuts[1] == "<Primary>z" &&
                    shortcuts[2] == "Escape",
-               "search, apply and popover dismissal use approved shortcuts");
+               "search, undo and popover dismissal use approved shortcuts");
     return EXIT_SUCCESS;
 }

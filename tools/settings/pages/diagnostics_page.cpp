@@ -370,18 +370,19 @@ private:
         auto *statusRows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         const auto labels = settingsRuntimeStatusLabels();
         const auto addStatusRow = [statusRows](std::string_view title,
+                                               std::string_view description,
                                                GtkWidget **value) {
             *value = gtk_label_new("检测中…");
             applyStatusBadge(*value, "检测中…");
             addStyleClass(*value, "modernime-diagnostics-value");
             gtk_widget_set_valign(*value, GTK_ALIGN_CENTER);
             gtk_box_pack_start(GTK_BOX(statusRows),
-                               createSettingRow(title, "", *value), FALSE, FALSE, 0);
+                               createSettingRow(title, description, *value), FALSE, FALSE, 0);
         };
-        addStatusRow(labels[0], &availability);
-        addStatusRow(labels[1], &service);
-        addStatusRow(labels[2], &inputMethod);
-        addStatusRow(labels[3], &modernime);
+        addStatusRow(labels[0], "本地输入法状态查询接口（fcitx5-remote）", &availability);
+        addStatusRow(labels[1], "桌面输入法守护进程运行状态", &service);
+        addStatusRow(labels[2], "当前输入上下文正在使用的输入法", &inputMethod);
+        addStatusRow(labels[3], "ModernIME 插件加载与激活状态", &modernime);
         gtk_box_pack_start(GTK_BOX(content), statusRows, FALSE, FALSE, 0);
         technicalMessage = wrappedLabel("");
         gtk_widget_set_no_show_all(technicalMessage, TRUE);
@@ -495,12 +496,12 @@ private:
         gtk_widget_set_visible(technicalMessage, !runtimeStatus.available || !runtimeStatus.running);
 
         if (!runtimeStatus.available) {
-            setSummary("Fcitx5 检查工具不可用",
-                       "请确认 Fcitx5 已安装并启动，再刷新状态。",
+            setSummary("输入法环境未就绪",
+                       "请确认输入法组件已正确安装并启动，再刷新状态。",
                        "error");
         } else if (!runtimeStatus.running) {
-            setSummary("暂时无法连接 Fcitx5",
-                       "请确认 Fcitx5 已启动。具体原因可在运行详情中查看。",
+            setSummary("输入法服务未启动",
+                       "请先启动桌面输入法服务。具体信息可在运行详情中查看。",
                        "error");
         } else if (!runtimeStatus.modernimeAvailable) {
             setSummary("ModernIME 尚未加载",
@@ -508,7 +509,7 @@ private:
                        "warning");
         } else if (runtimeStatus.modernimeActive) {
             setSummary("ModernIME 正在运行",
-                       "输入法已激活，可以继续输入。无需重新加载。",
+                       "输入法已激活，可以继续输入。",
                        "success");
         } else if (!runtimeStatus.inputContextAvailable) {
             setSummary("ModernIME 已就绪",

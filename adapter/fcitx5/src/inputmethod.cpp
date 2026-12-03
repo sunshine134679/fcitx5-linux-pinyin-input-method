@@ -686,13 +686,13 @@ ModernIMEInputMethod::ModernIMEInputMethod(fcitx::AddonManager *manager,
         action->setLongText(shortcut.label);
         action->setIcon(shortcut.icon);
         if (instance_) {
-            action->registerAction(std::string("modernime-settings-") + shortcut.page,
+            action->registerAction(std::string("modernime-settings-") + shortcut.id,
                                    &instance_->userInterfaceManager());
         }
         action->connect<fcitx::SimpleAction::Activated>(
-            [page = shortcut.page](fcitx::InputContext *) {
+            [page = shortcut.page, target = shortcut.target](fcitx::InputContext *) {
                 static const char moduleAnchor = 0;
-                openSettingsPage(page, &moduleAnchor);
+                openSettingsPage(page, &moduleAnchor, target);
             });
         settingsMenu_.addAction(action.get());
         settingsShortcuts_.push_back(std::move(action));

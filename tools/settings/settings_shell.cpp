@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -185,9 +186,10 @@ public:
     }
 
     ~Impl() {
-        if (savedStatusRetrySourceId != 0) {
-            g_source_remove(savedStatusRetrySourceId);
-            savedStatusRetrySourceId = 0;
+        flushPendingAutoSave(true);
+        if (toastTimerSourceId != 0) {
+            g_source_remove(toastTimerSourceId);
+            toastTimerSourceId = 0;
         }
         motion.reset();
     }
@@ -199,12 +201,17 @@ public:
             requestOverviewRefresh();
         }
         gtk_widget_show_all(windowOwner.get());
+        if (gtk_window_get_focus(GTK_WINDOW(windowOwner.get())) == searchEntry &&
+            !navigationButtons.empty()) {
+            gtk_widget_grab_focus(navigationButtons.front().second);
+        }
         gtk_window_present(GTK_WINDOW(windowOwner.get()));
     }
 
     void show(SettingsPageId page, std::string_view target) {
         if (motion) { motion->finishTheme(); motion->cancelHint(); }
         if (searchPopover) gtk_popover_popdown(GTK_POPOVER(searchPopover));
+        flushPendingAutoSave(true);
         const bool learningBehavior = page == SettingsPageId::Learning &&
             (target == "learning-enabled" || target == "context-learning");
         const auto visiblePage = learningBehavior ? SettingsPageId::Input : settingsNavigationOwner(page);
@@ -219,6 +226,7 @@ public:
 
         switch (page) {
         case SettingsPageId::Overview:
+            overviewPage->refreshSettings();
             requestOverviewRefresh();
             break;
         case SettingsPageId::Input:
@@ -256,15 +264,20 @@ public:
     }
 
     void presentError(std::string_view message) {
-        std::string compact(message);
-        for (auto &character : compact) {
-            if (character == '\n' || character == '\r' || character == '\t') character = ' ';
+        if (message.empty()) {
+            hideToast();
+            return;
         }
-        gtk_label_set_text(GTK_LABEL(taskStatus), compact.c_str());
-        gtk_widget_set_tooltip_text(taskStatus, std::string(message).c_str());
-        taskMessage = message;
-        if (taskMessageButton) gtk_widget_set_visible(taskMessageButton, !message.empty());
-        if (motion) motion->showMessage();
+        const bool isError = message.find("失败") != std::string_view::npos ||
+            message.find("错误") != std::string_view::npos ||
+            message.find("无法") != std::string_view::npos;
+        const bool isWarning = !isError && (
+            message.find("警告") != std::string_view::npos ||
+            message.find("冲突") != std::string_view::npos ||
+            message.find("注意") != std::string_view::npos);
+        const auto tone = isError ? ToastTone::Error
+            : isWarning ? ToastTone::Warning : ToastTone::Success;
+        showToast(message, tone, ToastAction::None, {}, isError ? 5000 : 2400);
     }
 
 private:
@@ -317,18 +330,18 @@ private:
         gtk_entry_set_text(GTK_ENTRY(owner->searchEntry), "");
     }
 
-    static void onRestoreEdits(GtkButton *, gpointer data) {
-        static_cast<Impl *>(data)->restoreEdits();
-    }
-
-    static void onSave(GtkButton *, gpointer data) {
-        static_cast<Impl *>(data)->saveEditedSettings(false);
-    }
-
     static void onEditDefaults(GtkWidget *button, gpointer data) {
         auto *popover = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
         if (popover) gtk_popover_popdown(GTK_POPOVER(popover));
         static_cast<Impl *>(data)->editDefaults();
+    }
+
+    static void onReopenOnboarding(GtkWidget *button, gpointer data) {
+        auto *popover = gtk_widget_get_ancestor(button, GTK_TYPE_POPOVER);
+        if (popover) gtk_popover_popdown(GTK_POPOVER(popover));
+        auto *owner = static_cast<Impl *>(data);
+        owner->show(SettingsPageId::Overview, {});
+        owner->overviewPage->reopenOnboarding();
     }
 
     static gboolean onWindowDelete(GtkWidget *, GdkEvent *, gpointer data) {
@@ -346,12 +359,11 @@ private:
             return TRUE;
         }
         if (modifiers == GDK_CONTROL_MASK &&
-            (event->keyval == GDK_KEY_Return ||
-             event->keyval == GDK_KEY_KP_Enter)) {
-            if (gtk_widget_is_sensitive(owner->saveButton)) {
-                gtk_button_clicked(GTK_BUTTON(owner->saveButton));
+            (event->keyval == GDK_KEY_z || event->keyval == GDK_KEY_Z)) {
+            if (owner->undoSnapshot.has_value()) {
+                owner->undoDefaults();
+                return TRUE;
             }
-            return TRUE;
         }
         if (modifiers == 0 &&
             (event->keyval == GDK_KEY_Down || event->keyval == GDK_KEY_Tab) &&
@@ -424,9 +436,14 @@ private:
 
         gtk_box_pack_start(GTK_BOX(body), buildSidebar(), FALSE, TRUE, 0);
         gtk_box_pack_start(GTK_BOX(body), buildPageStack(), TRUE, TRUE, 0);
-        gtk_box_pack_start(GTK_BOX(root), buildBottomBar(), FALSE, FALSE, 0);
+        auto *toast = buildToastOverlay();
+        gtk_overlay_add_overlay(GTK_OVERLAY(overlay), toast);
+        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlay), toast, FALSE);
         motion = std::make_unique<SettingsMotion>(windowOwner.get(), overlay, root,
-                                                  navigationBox, editState, taskStatus);
+                                                  navigationBox, nullptr, toastBox);
+        if (!navigationButtons.empty()) {
+            gtk_widget_grab_focus(navigationButtons.front().second);
+        }
         updateActionState();
     }
 
@@ -545,26 +562,19 @@ private:
         gtk_container_add(GTK_CONTAINER(navScroller), navBox);
         gtk_box_pack_start(GTK_BOX(sidebar), navScroller, TRUE, TRUE, 0);
 
-        // Sidebar bottom footer matching layout-1.png
-        const auto channel = UpdateController::detectInstallChannel(environment);
-        std::string channelText = "手动安装";
-        if (channel == "apt" || channel == "deb") {
-            channelText = "APT 安装";
-        } else if (channel == "dnf" || channel == "rpm") {
-            channelText = "DNF 安装";
-        } else if (channel == "pacman") {
-            channelText = "Pacman 安装";
-        } else if (channel == "script") {
-            channelText = "脚本安装";
-        }
-        const std::string versionFooter = "v" MODERNIME_VERSION " · " + channelText;
-        auto *footerLabel = gtk_label_new(versionFooter.c_str());
-        addStyleClass(footerLabel, "modernime-sidebar-footer");
-        gtk_widget_set_halign(footerLabel, GTK_ALIGN_START);
-        gtk_widget_set_margin_start(footerLabel, 16);
-        gtk_widget_set_margin_bottom(footerLabel, 16);
-        gtk_widget_set_margin_top(footerLabel, 8);
-        gtk_box_pack_end(GTK_BOX(sidebar), footerLabel, FALSE, FALSE, 0);
+        auto *versionButton = gtk_button_new_with_label("ModernIME v" MODERNIME_VERSION);
+        addStyleClass(versionButton, "modernime-sidebar-version");
+        gtk_button_set_relief(GTK_BUTTON(versionButton), GTK_RELIEF_NONE);
+        gtk_widget_set_focus_on_click(versionButton, FALSE);
+        gtk_widget_set_halign(versionButton, GTK_ALIGN_START);
+        gtk_widget_set_margin_start(versionButton, 16);
+        gtk_widget_set_margin_bottom(versionButton, 14);
+        gtk_widget_set_margin_top(versionButton, 8);
+        setAccessibleWidgetText(versionButton, "版本与更新", "打开更新与版本信息页面");
+        g_signal_connect(versionButton, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
+            static_cast<Impl *>(data)->show(SettingsPageId::Updates, {});
+        }), this);
+        gtk_box_pack_end(GTK_BOX(sidebar), versionButton, FALSE, FALSE, 0);
 
         return sidebarGuard.release();
     }
@@ -581,6 +591,8 @@ private:
             onPageMessage(std::move(message));
         };
         overviewPage = std::make_unique<OverviewPage>(
+            model,
+            [this] { updateActionState(); },
             [this](SettingsPageId page) { show(page, {}); },
             [this](OverviewSetupAction action) {
                 if (action == OverviewSetupAction::Install) {
@@ -620,7 +632,7 @@ private:
         dictionaryPage->setLearningPage(learningPage->widget(),
             [this] { learningPage->refresh(false); },
             [this](std::string_view target) { return learningPage->focusTarget(target); });
-        dictionaryPage->setStateChanged([this] { if (editState) updateActionState(); });
+        dictionaryPage->setStateChanged([this] { updateActionState(); });
         addPage(SettingsPageId::Input, inputPage->widget());
         addPage(SettingsPageId::Dictionary, dictionaryPage->widget());
         updatesPage = std::make_unique<UpdatesPage>(environment, notify,
@@ -633,17 +645,14 @@ private:
                 model.markReloaded(revision);
                 updateActionState();
                 if (revision != model.savedRevision()) {
-                    savedStatusHash = model.savedContentHash();
-                    savedStatusRetryCount = 0;
-                    if (savedStatusRetrySourceId != 0) {
-                        g_source_remove(savedStatusRetrySourceId);
-                        savedStatusRetrySourceId = 0;
-                    }
-                    presentError("已保存，应用状态待确认");
                     requestOverviewRefresh();
                 }
             },
-            [this] { return !model.dirty() && !dictionaryPage->hasUnsavedChanges() && !clipboardPage->hasPendingOperations() && !learningPage->hasPendingOperations(); },
+            [this] {
+                flushPendingAutoSave(true);
+                return !model.dirty() && !dictionaryPage->hasUnsavedChanges() &&
+                       !clipboardPage->hasPendingOperations() && !learningPage->hasPendingOperations();
+            },
             [this] {
                 std::string error;
                 if (!model.reloadFromDisk(&error)) {
@@ -680,24 +689,36 @@ private:
     void addMaintenanceMenu() {
         detail::GtkWidgetGuard menuGuard(createSettingsPopover(nullptr));
         auto *menu = menuGuard.get();
-        auto *defaults = gtk_model_button_new();
-        g_object_set(defaults, "text", "恢复默认", nullptr);
         gtk_container_set_border_width(GTK_CONTAINER(menu), 6);
+
+        auto *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+
+        auto *onboarding = gtk_model_button_new();
+        g_object_set(onboarding, "text", "重新打开新手引导", nullptr);
+        gtk_widget_set_tooltip_text(onboarding, "在工作台重新显示 3 步快速设置引导");
+        setAccessibleWidgetText(onboarding, "重新打开新手引导", "在工作台重新显示 3 步快速设置引导");
+        gtk_box_pack_start(GTK_BOX(box), onboarding, FALSE, FALSE, 0);
+        g_signal_connect(onboarding, "clicked", G_CALLBACK(onReopenOnboarding), this);
+
+        auto *defaults = gtk_model_button_new();
+        g_object_set(defaults, "text", "恢复默认设置", nullptr);
         gtk_widget_set_tooltip_text(
-            defaults, "只修改当前设置草稿，不删除个人词典或学习数据");
+            defaults, "只重置输入与外观选项（可撤销），不删除个人词典或学习记录");
         setAccessibleWidgetText(
-            defaults, "恢复默认",
-            "只修改当前设置草稿，不删除个人词典或学习数据");
-        gtk_container_add(GTK_CONTAINER(menu), defaults);
-        gtk_widget_show(defaults);
+            defaults, "恢复默认设置",
+            "只重置输入与外观选项（可撤销），不删除个人词典或学习记录");
+        gtk_box_pack_start(GTK_BOX(box), defaults, FALSE, FALSE, 0);
         g_signal_connect(defaults, "clicked", G_CALLBACK(onEditDefaults),
                          this);
+
+        gtk_container_add(GTK_CONTAINER(menu), box);
+        gtk_widget_show_all(box);
 
         detail::GtkWidgetGuard menuButtonGuard(gtk_menu_button_new());
         auto *menuButton = menuButtonGuard.get();
         gtk_button_set_label(GTK_BUTTON(menuButton), "更多");
         gtk_widget_set_halign(menuButton, GTK_ALIGN_END);
-        gtk_widget_set_tooltip_text(menuButton, "恢复设置默认值");
+        gtk_widget_set_tooltip_text(menuButton, "引导与重置选项");
         setAccessibleWidgetText(menuButton, "更多",
                                 "打开设置维护操作菜单");
         g_object_set_data_full(G_OBJECT(menuButton),
@@ -710,91 +731,37 @@ private:
         menuButtonGuard.release();
     }
 
-    GtkWidget *buildBottomBar() {
-        detail::GtkWidgetGuard barGuard(
-            gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8));
-        auto *bar = barGuard.get();
-        addStyleClass(bar, "modernime-bottom-bar");
+    GtkWidget *buildToastOverlay() {
+        detail::GtkWidgetGuard boxGuard(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10));
+        toastBox = boxGuard.get();
+        addStyleClass(toastBox, "modernime-toast");
+        gtk_widget_set_halign(toastBox, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(toastBox, GTK_ALIGN_END);
+        gtk_widget_set_margin_bottom(toastBox, 18);
+        gtk_widget_set_no_show_all(toastBox, TRUE);
 
-        editState = gtk_label_new(nullptr);
-        gtk_label_set_ellipsize(GTK_LABEL(editState), PANGO_ELLIPSIZE_END);
-        gtk_label_set_max_width_chars(GTK_LABEL(editState), 18);
-        gtk_label_set_xalign(GTK_LABEL(editState), 0);
-        gtk_label_set_text(GTK_LABEL(editState), "● 所有设置已保存");
-        addStyleClass(editState, "modernime-status");
-        gtk_widget_set_halign(editState, GTK_ALIGN_START);
-        auto *changeButton = gtk_menu_button_new();
-        addStyleClass(changeButton, "modernime-change-summary");
-        gtk_container_add(GTK_CONTAINER(changeButton), editState);
-        setAccessibleWidgetText(changeButton, "查看待保存设置", "查看设置修改范围；短语草稿单独保存");
-        changeSummary = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-        gtk_container_set_border_width(GTK_CONTAINER(changeSummary), 14);
-        auto *changeScroll = gtk_scrolled_window_new(nullptr, nullptr);
-        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(changeScroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(changeScroll), 320);
-        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(changeScroll), TRUE);
-        gtk_container_add(GTK_CONTAINER(changeScroll), changeSummary);
-        auto *changePopover = createSettingsPopover(changeButton);
-        gtk_container_add(GTK_CONTAINER(changePopover), changeScroll);
-        gtk_menu_button_set_popover(GTK_MENU_BUTTON(changeButton), changePopover);
-        gtk_widget_show_all(changeScroll);
-        gtk_box_pack_start(GTK_BOX(bar), changeButton, FALSE, FALSE, 0);
+        toastLabel = gtk_label_new("");
+        addStyleClass(toastLabel, "modernime-toast-text");
+        g_object_set_data_full(G_OBJECT(toastLabel), "modernime-settings-target",
+                               g_strdup("settings-toast-text"), g_free);
+        gtk_label_set_ellipsize(GTK_LABEL(toastLabel), PANGO_ELLIPSIZE_END);
+        gtk_label_set_single_line_mode(GTK_LABEL(toastLabel), TRUE);
+        gtk_label_set_max_width_chars(GTK_LABEL(toastLabel), 46);
+        gtk_widget_show(toastLabel);
+        gtk_box_pack_start(GTK_BOX(toastBox), toastLabel, FALSE, FALSE, 0);
 
-        contentDraft = gtk_button_new_with_label("词语草稿");
-        addStyleClass(contentDraft, "modernime-draft-badge");
-        gtk_widget_set_no_show_all(contentDraft, TRUE);
-        setAccessibleWidgetText(contentDraft, "词语有独立草稿", "在我的词语中继续编辑并单独保存");
-        gtk_box_pack_start(GTK_BOX(bar), contentDraft, FALSE, FALSE, 0);
-        g_signal_connect(contentDraft, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
-            auto *owner = static_cast<Impl *>(data);
-            owner->show(SettingsPageId::Dictionary, "dictionary-draft");
+        toastActionButton = gtk_button_new_with_label("撤销");
+        addStyleClass(toastActionButton, "modernime-toast-action");
+        gtk_widget_set_focus_on_click(toastActionButton, FALSE);
+        gtk_widget_set_no_show_all(toastActionButton, TRUE);
+        g_object_set_data_full(G_OBJECT(toastActionButton), "modernime-settings-target",
+                               g_strdup("settings-toast-action"), g_free);
+        g_signal_connect(toastActionButton, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
+            static_cast<Impl *>(data)->triggerToastAction();
         }), this);
+        gtk_box_pack_end(GTK_BOX(toastBox), toastActionButton, FALSE, FALSE, 0);
 
-        taskStatus = gtk_label_new("");
-        g_object_set_data_full(G_OBJECT(taskStatus), "modernime-settings-target",
-                              g_strdup("settings-task-status"), g_free);
-        addStyleClass(taskStatus, "modernime-status");
-        gtk_label_set_ellipsize(GTK_LABEL(taskStatus), PANGO_ELLIPSIZE_END);
-        gtk_label_set_single_line_mode(GTK_LABEL(taskStatus), TRUE);
-        gtk_label_set_max_width_chars(GTK_LABEL(taskStatus), 40);
-        gtk_label_set_xalign(GTK_LABEL(taskStatus), 0);
-        gtk_widget_set_valign(taskStatus, GTK_ALIGN_CENTER);
-        gtk_widget_set_halign(taskStatus, GTK_ALIGN_START);
-        taskMessageButton = gtk_button_new();
-        addStyleClass(taskMessageButton, "modernime-message-button");
-        gtk_widget_set_no_show_all(taskMessageButton, TRUE);
-        gtk_container_add(GTK_CONTAINER(taskMessageButton), taskStatus);
-        gtk_widget_show(taskStatus);
-        gtk_widget_set_hexpand(taskMessageButton, TRUE);
-        gtk_box_pack_start(GTK_BOX(bar), taskMessageButton, TRUE, TRUE, 0);
-        setAccessibleWidgetText(taskMessageButton, "查看操作结果", "打开完整提示，可手动清除");
-        g_signal_connect(taskMessageButton, "clicked", G_CALLBACK(+[](GtkButton *, gpointer data) {
-            auto &owner = *static_cast<Impl *>(data);
-            auto *dialog = gtk_message_dialog_new(GTK_WINDOW(owner.window()), GTK_DIALOG_MODAL,
-                GTK_MESSAGE_INFO, GTK_BUTTONS_NONE, "%s", owner.taskMessage.c_str());
-            gtk_dialog_add_buttons(GTK_DIALOG(dialog), "清除提示", GTK_RESPONSE_APPLY, "关闭", GTK_RESPONSE_CLOSE, nullptr);
-            if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_APPLY) owner.presentError("");
-            gtk_widget_destroy(dialog);
-        }), this);
-
-        auto *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        const auto labels = settingsActionLabels();
-        restoreButton = gtk_button_new_with_label(labels[0].data());
-        saveButton = gtk_button_new_with_label(labels[1].data());
-        addStyleClass(saveButton, kSettingsPrimaryButtonClass);
-        setAccessibleWidgetText(restoreButton, labels[0],
-                                "放弃当前会话内尚未保存的设置修改");
-        setAccessibleWidgetText(saveButton, labels[1],
-                                "保存设置但保持窗口打开，可按 Ctrl+Enter");
-        for (auto *button : {restoreButton, saveButton}) {
-            gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
-            gtk_box_pack_start(GTK_BOX(buttons), button, FALSE, FALSE, 0);
-        }
-        gtk_box_pack_end(GTK_BOX(bar), buttons, FALSE, FALSE, 0);
-        g_signal_connect(restoreButton, "clicked", G_CALLBACK(onRestoreEdits),
-                         this);
-        g_signal_connect(saveButton, "clicked", G_CALLBACK(onSave), this);
-        return barGuard.release();
+        return boxGuard.release();
     }
 
     void updateNavigation(SettingsPageId selected) {
@@ -913,123 +880,206 @@ private:
         return false;
     }
 
+    enum class ToastTone { Info, Success, Warning, Error };
+    enum class ToastAction { None, UndoDefaults, RetrySave, FocusIssue, ReloadFromDisk, Dismiss };
+
+    void showToast(std::string_view message, ToastTone tone, ToastAction action,
+                   std::string_view actionLabel, unsigned autoHideMs) {
+        if (!toastBox || !toastLabel) return;
+        if (toastTimerSourceId != 0) {
+            g_source_remove(toastTimerSourceId);
+            toastTimerSourceId = 0;
+        }
+        std::string compact(message);
+        for (auto &ch : compact) {
+            if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+        }
+        gtk_label_set_text(GTK_LABEL(toastLabel), compact.c_str());
+        gtk_widget_set_tooltip_text(toastLabel, std::string(message).c_str());
+
+        for (const auto *cls : {"success", "warning", "error"}) {
+            removeStyleClass(toastBox, cls);
+        }
+        if (tone == ToastTone::Success) addStyleClass(toastBox, "success");
+        else if (tone == ToastTone::Warning) addStyleClass(toastBox, "warning");
+        else if (tone == ToastTone::Error) addStyleClass(toastBox, "error");
+
+        pendingToastAction = action;
+        if (toastActionButton) {
+            if (action != ToastAction::None && !actionLabel.empty()) {
+                gtk_button_set_label(GTK_BUTTON(toastActionButton), std::string(actionLabel).c_str());
+                gtk_widget_show(toastActionButton);
+            } else {
+                gtk_widget_hide(toastActionButton);
+            }
+        }
+        gtk_widget_show(toastBox);
+        if (motion) motion->showMessage();
+        else gtk_widget_set_opacity(toastBox, 1.0);
+
+        if (autoHideMs > 0) {
+            auto *timerState = new SharedLifetime(lifetimeGuard.state());
+            toastTimerSourceId = g_timeout_add_full(
+                G_PRIORITY_DEFAULT, autoHideMs,
+                +[](gpointer data) -> gboolean {
+                    (*static_cast<SharedLifetime *>(data))->withOwner([](Impl &owner) {
+                        owner.toastTimerSourceId = 0;
+                        owner.hideToast();
+                    });
+                    return G_SOURCE_REMOVE;
+                },
+                timerState,
+                +[](gpointer data) {
+                    delete static_cast<SharedLifetime *>(data);
+                });
+        }
+    }
+
+    void hideToast() {
+        if (toastTimerSourceId != 0) {
+            g_source_remove(toastTimerSourceId);
+            toastTimerSourceId = 0;
+        }
+        pendingToastAction = ToastAction::None;
+        if (!toastBox) return;
+        if (motion) motion->hideMessage();
+        else gtk_widget_hide(toastBox);
+    }
+
+    void triggerToastAction() {
+        const auto action = pendingToastAction;
+        if (action == ToastAction::UndoDefaults) {
+            undoDefaults();
+        } else if (action == ToastAction::RetrySave) {
+            commitAutoSave(false);
+        } else if (action == ToastAction::FocusIssue) {
+            if (!pendingIssueKey.empty()) focusValidationIssue(pendingIssueKey);
+        } else if (action == ToastAction::ReloadFromDisk) {
+            std::string error;
+            if (!model.reloadFromDisk(&error)) {
+                showToast(error.empty() ? "重新加载失败" : error, ToastTone::Error, ToastAction::Dismiss, "关闭", 0);
+                return;
+            }
+            refreshSettingsPages();
+            updateActionState();
+            requestOverviewRefresh();
+            showToast("已重新加载磁盘设置", ToastTone::Success, ToastAction::None, {}, 2200);
+        } else {
+            hideToast();
+        }
+    }
+
     void updateActionState() {
         const auto &theme = model.settings().clientTheme;
         if (theme != appliedTheme) {
-            auto *origin = restoringTheme ? restoreButton : findSettingsTarget(candidatesPage->widget(), "client-theme");
+            auto *origin = findSettingsTarget(candidatesPage->widget(), "client-theme");
             if (motion) motion->changeTheme(appliedTheme, theme, origin, restoringTheme ? 300 : 440);
             else applySettingsTheme(theme);
             appliedTheme = theme;
         }
-        const auto validation = model.validation();
-        const bool canSave = model.dirty() && validation.valid && !actionBusy;
-        gtk_widget_set_sensitive(saveButton, canSave);
-        gtk_widget_set_sensitive(restoreButton,
-                                 model.dirty() && !actionBusy);
-        const auto changes = model.changes();
-        clearContainer(changeSummary);
-        auto *summaryTitle = gtk_label_new(changes.empty() ? "设置已保存" : "将保存以下设置");
-        gtk_label_set_xalign(GTK_LABEL(summaryTitle), 0);
-        addStyleClass(summaryTitle, "modernime-section-title");
-        gtk_box_pack_start(GTK_BOX(changeSummary), summaryTitle, FALSE, FALSE, 0);
-        for (const auto &change : changes) {
-            const auto text = std::string(change.group) + " · " + std::string(change.title);
-            auto *row = gtk_label_new(text.c_str());
-            gtk_label_set_xalign(GTK_LABEL(row), 0);
-            gtk_box_pack_start(GTK_BOX(changeSummary), row, FALSE, FALSE, 0);
-        }
-        const bool hasDraft = dictionaryPage && dictionaryPage->hasUnsavedChanges();
-        gtk_widget_set_visible(contentDraft, hasDraft);
-        if (hasDraft) {
-            auto *note = gtk_label_new("词语草稿在「我的词语」中单独保存。");
-            addStyleClass(note, "modernime-description");
-            gtk_box_pack_start(GTK_BOX(changeSummary), note, FALSE, FALSE, 0);
-        }
-        gtk_widget_show_all(changeSummary);
-
-        std::string stateClass;
-        std::string status;
-        if (!validation.valid) {
-            stateClass = "modernime-status-error";
-            const auto message = validation.issues.empty()
-                                     ? std::string("当前设置无法保存")
-                                     : validation.issues.front().message;
-            status = "! " + message;
-        } else if (model.dirty()) {
-            stateClass = "modernime-status-dirty";
-            status = std::to_string(changes.size()) + " 项设置待保存";
-        } else {
-            status = savedFeedback ? "✓ 所有设置已保存" : "● 所有设置已保存";
-        }
-        if (status != editStatusText) {
-            if (motion && !editStatusText.empty()) motion->transitionStatus(!model.dirty() && savedFeedback ? 180 : 150);
-            removeStyleClass(editState, "modernime-status-dirty");
-            removeStyleClass(editState, "modernime-status-error");
-            if (!stateClass.empty()) addStyleClass(editState, stateClass);
-            gtk_label_set_text(GTK_LABEL(editState), status.c_str());
-            editStatusText = status;
-        }
-    }
-
-    void setActionBusy(bool busy) {
-        actionBusy = busy;
-        updateActionState();
-    }
-
-    bool saveEditedSettings(bool closeAfterSave) {
-        const auto validation = model.validation();
-        if (!validation.valid) {
-            if (validation.issues.empty()) {
-                presentError("当前设置无法保存");
-            } else {
-                const auto &issue = validation.issues.front();
-                presentError(issue.message);
-                focusValidationIssue(issue.key);
-            }
-            updateActionState();
-            return false;
-        }
         if (!model.dirty()) {
-            presentError("没有需要保存的修改");
-            if (closeAfterSave) {
-                hideWindow();
+            cancelAutoSave();
+            return;
+        }
+        const auto validation = model.validation();
+        if (!validation.valid) {
+            cancelAutoSave();
+            const auto &issue = validation.issues.front();
+            pendingIssueKey = validation.issues.empty() ? std::string{} : issue.key;
+            const auto message = validation.issues.empty()
+                ? std::string("当前设置无法保存")
+                : issue.message;
+            showToast(message, ToastTone::Error,
+                      pendingIssueKey.empty() ? ToastAction::Dismiss : ToastAction::FocusIssue,
+                      pendingIssueKey.empty() ? "关闭" : "定位", 0);
+            return;
+        }
+        scheduleAutoSave();
+    }
+
+    void cancelAutoSave() {
+        if (autoSaveSourceId != 0) {
+            g_source_remove(autoSaveSourceId);
+            autoSaveSourceId = 0;
+        }
+    }
+
+    void scheduleAutoSave() {
+        cancelAutoSave();
+        auto *saveState = new SharedLifetime(lifetimeGuard.state());
+        autoSaveSourceId = g_timeout_add_full(
+            G_PRIORITY_DEFAULT, 120,
+            +[](gpointer data) -> gboolean {
+                (*static_cast<SharedLifetime *>(data))->withOwner([](Impl &owner) {
+                    owner.autoSaveSourceId = 0;
+                    owner.commitAutoSave(false);
+                });
+                return G_SOURCE_REMOVE;
+            },
+            saveState,
+            +[](gpointer data) {
+                delete static_cast<SharedLifetime *>(data);
+            });
+    }
+
+    void flushPendingAutoSave(bool quiet) {
+        if (autoSaveSourceId != 0) {
+            cancelAutoSave();
+            if (model.dirty() && model.validation().valid) {
+                commitAutoSave(quiet);
             }
+        }
+    }
+
+    bool commitAutoSave(bool quiet) {
+        cancelAutoSave();
+        if (!model.dirty()) {
             return true;
         }
-
-        setActionBusy(true);
-        std::string error;
-        const bool saved = model.save(&error);
-        if (saved) savedFeedback = true;
-        setActionBusy(false);
-        if (!saved) {
-            presentError(error.empty() ? "设置保存失败，修改仍保留" : error);
+        const auto validation = model.validation();
+        if (!validation.valid) {
+            if (!quiet) {
+                const auto message = validation.issues.empty()
+                    ? std::string("当前设置无法保存")
+                    : validation.issues.front().message;
+                pendingIssueKey = validation.issues.empty() ? std::string{} : validation.issues.front().key;
+                showToast(message, ToastTone::Error,
+                          pendingIssueKey.empty() ? ToastAction::Dismiss : ToastAction::FocusIssue,
+                          pendingIssueKey.empty() ? "关闭" : "定位", 0);
+            }
             return false;
         }
 
-        updateActionState();
-        savedStatusHash = model.savedContentHash();
-        savedStatusRetryCount = 0;
-        if (savedStatusRetrySourceId != 0) {
-            g_source_remove(savedStatusRetrySourceId);
-            savedStatusRetrySourceId = 0;
+        std::string error;
+        const bool saved = model.save(&error);
+        if (!saved) {
+            if (!quiet) {
+                const bool conflict = model.lastSaveResult().status == core::SettingsSaveStatus::Conflict;
+                showToast(error.empty() ? "设置保存失败" : error,
+                          ToastTone::Error,
+                          conflict ? ToastAction::ReloadFromDisk : ToastAction::RetrySave,
+                          conflict ? "重新加载" : "重试", 0);
+            }
+            return false;
         }
-        presentError("已保存，应用状态待确认");
-        requestOverviewRefresh();
-        if (closeAfterSave) {
-            hideWindow();
-        }
-        return true;
-    }
 
-    void restoreEdits() {
-        restoringTheme = true;
-        model.resetEdits();
-        refreshSettingsPages();
+        savedStatusHash = model.savedContentHash();
+        if (!quiet) {
+            if (pendingDefaultsToast) {
+                pendingDefaultsToast = false;
+                showToast("已恢复默认设置", ToastTone::Info, ToastAction::UndoDefaults, "撤销", 5000);
+            } else if (suppressNextSaveToast) {
+                suppressNextSaveToast = false;
+            } else {
+                showToast(runtimeHealthy ? "✓ 已应用" : "✓ 已保存",
+                          ToastTone::Success, ToastAction::None, {}, 1800);
+            }
+        } else {
+            pendingDefaultsToast = false;
+            suppressNextSaveToast = false;
+        }
         requestOverviewRefresh();
-        updateActionState();
-        restoringTheme = false;
-        presentError("已恢复未保存的修改");
+        return true;
     }
 
     void editDefaults() {
@@ -1037,24 +1087,44 @@ private:
             GTK_WINDOW(windowOwner.get()), GTK_DIALOG_MODAL,
             GTK_MESSAGE_WARNING,
             GTK_BUTTONS_YES_NO,
-            "这只会修改 ModernIME 设置草稿，不会删除学习记录或个人词典。继续吗？");
+            "将输入与外观设置恢复为默认值？个人词典与学习记录不会受影响。");
         setDialogResponseAccessibility(
             GTK_DIALOG(dialog), GTK_RESPONSE_YES, "恢复默认",
-            "将当前设置草稿恢复为默认值但不立即保存");
+            "将所有设置恢复为默认值并支持立即撤销");
         setDialogResponseAccessibility(GTK_DIALOG(dialog), GTK_RESPONSE_NO,
-                                       "取消", "保留当前设置草稿");
+                                       "取消", "保留当前设置");
         const auto response = gtk_dialog_run(GTK_DIALOG(dialog));
         gtk_widget_destroy(dialog);
         if (response != GTK_RESPONSE_YES) {
             return;
         }
+        flushPendingAutoSave(true);
+        undoSnapshot = model.savedSettings();
         model.editDefaults();
+        pendingDefaultsToast = true;
         refreshSettingsPages();
         updateActionState();
-        presentError("ModernIME 设置已恢复默认值，请保存后生效");
+        commitAutoSave(false);
+    }
+
+    void undoDefaults() {
+        if (!undoSnapshot.has_value()) {
+            return;
+        }
+        const auto previous = *undoSnapshot;
+        undoSnapshot.reset();
+        restoringTheme = true;
+        suppressNextSaveToast = true;
+        model.setSettings(previous);
+        refreshSettingsPages();
+        updateActionState();
+        commitAutoSave(false);
+        restoringTheme = false;
+        showToast("已撤销恢复默认", ToastTone::Success, ToastAction::None, {}, 2200);
     }
 
     void refreshSettingsPages() {
+        overviewPage->refreshSettings();
         inputPage->refresh();
         candidatesPage->refresh();
         clipboardPage->refreshSettings();
@@ -1063,22 +1133,19 @@ private:
 
     bool prepareUpdateRestart() {
         if (!dictionaryPage->confirmLeave()) return false;
+        flushPendingAutoSave(true);
         if (!model.dirty()) return true;
+        if (model.validation().valid && commitAutoSave(true)) return true;
         auto *dialog = gtk_message_dialog_new(GTK_WINDOW(windowOwner.get()), GTK_DIALOG_MODAL,
-            GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "更新前如何处理未保存的设置？");
+            GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "当前存在未保存或无效的设置，更新前如何处理？");
         gtk_dialog_add_button(GTK_DIALOG(dialog), "暂不更新", GTK_RESPONSE_CANCEL);
-        gtk_dialog_add_button(GTK_DIALOG(dialog), "放弃修改并更新", GTK_RESPONSE_REJECT);
-        gtk_dialog_add_button(GTK_DIALOG(dialog), "保存并更新", GTK_RESPONSE_ACCEPT);
+        gtk_dialog_add_button(GTK_DIALOG(dialog), "放弃未保存修改并更新", GTK_RESPONSE_REJECT);
         setDialogResponseAccessibility(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL,
-            "暂不更新", "保留设置草稿，暂不安装或重启");
+            "暂不更新", "留在本页面检查修改");
         setDialogResponseAccessibility(GTK_DIALOG(dialog), GTK_RESPONSE_REJECT,
-            "放弃修改并更新", "放弃尚未保存的设置，继续更新");
-        setDialogResponseAccessibility(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT,
-            "保存并更新", "保存当前设置，成功后继续更新");
-        gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+            "放弃未保存修改并更新", "恢复到上次保存的设置后继续更新");
         const auto response = gtk_dialog_run(GTK_DIALOG(dialog));
         gtk_widget_destroy(dialog);
-        if (response == GTK_RESPONSE_ACCEPT) return saveEditedSettings(false);
         if (response == GTK_RESPONSE_REJECT) {
             model.resetEdits();
             refreshSettingsPages();
@@ -1090,7 +1157,12 @@ private:
 
     void requestClose() {
         if (!dictionaryPage->confirmLeave()) return;
+        flushPendingAutoSave(true);
         if (!model.dirty()) {
+            hideWindow();
+            return;
+        }
+        if (model.validation().valid && commitAutoSave(true)) {
             hideWindow();
             return;
         }
@@ -1098,33 +1170,25 @@ private:
         auto *dialog = gtk_message_dialog_new(
             GTK_WINDOW(windowOwner.get()), GTK_DIALOG_MODAL,
             GTK_MESSAGE_WARNING,
-            GTK_BUTTONS_NONE, "有未保存的修改，确定要放弃并退出吗？");
+            GTK_BUTTONS_NONE, "当前存在尚未保存的有效修改或无效输入，确定要放弃并退出吗？");
         gtk_dialog_add_button(GTK_DIALOG(dialog), "继续编辑",
                               GTK_RESPONSE_CANCEL);
-        gtk_dialog_add_button(GTK_DIALOG(dialog), "放弃修改",
+        gtk_dialog_add_button(GTK_DIALOG(dialog), "放弃修改并退出",
                               GTK_RESPONSE_REJECT);
-        gtk_dialog_add_button(GTK_DIALOG(dialog), "保存并退出",
-                              GTK_RESPONSE_ACCEPT);
         setDialogResponseAccessibility(
             GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL, "继续编辑",
-            "关闭提示并继续编辑当前设置草稿");
+            "关闭提示并返回修改设置");
         setDialogResponseAccessibility(
-            GTK_DIALOG(dialog), GTK_RESPONSE_REJECT, "放弃修改",
-            "丢弃当前会话内尚未保存的设置修改并关闭窗口");
-        setDialogResponseAccessibility(
-            GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, "保存并退出",
-            "保存当前设置草稿，成功后关闭窗口");
+            GTK_DIALOG(dialog), GTK_RESPONSE_REJECT, "放弃修改并退出",
+            "丢弃未保存修改并关闭窗口");
         const auto response = gtk_dialog_run(GTK_DIALOG(dialog));
         gtk_widget_destroy(dialog);
 
         if (response == GTK_RESPONSE_REJECT) {
             model.resetEdits();
             refreshSettingsPages();
-            requestOverviewRefresh();
             updateActionState();
             hideWindow();
-        } else if (response == GTK_RESPONSE_ACCEPT) {
-            saveEditedSettings(true);
         }
     }
 
@@ -1172,33 +1236,11 @@ private:
                                const GError *error, OverviewSetupAction action) {
         const bool current = overviewRefresh.complete(generation);
         if (current && result != nullptr) {
+            runtimeHealthy = result->snapshot.running;
             overviewPage->setSnapshot(result->snapshot);
             if (!savedHash.empty() && savedHash == savedStatusHash &&
                 savedHash == model.savedContentHash()) {
-                presentError(result->applicationMessage);
-                if (result->applicationMessage.find("等待输入法读取") != std::string::npos &&
-                    savedStatusRetryCount < 3) {
-                    if (savedStatusRetrySourceId == 0) {
-                        ++savedStatusRetryCount;
-                        auto *retryState = new SharedLifetime(lifetimeGuard.state());
-                        savedStatusRetrySourceId = g_timeout_add_full(
-                            G_PRIORITY_DEFAULT, 1200,
-                            +[](gpointer data) -> gboolean {
-                                (*static_cast<SharedLifetime *>(data))->withOwner([](Impl &owner) {
-                                    owner.savedStatusRetrySourceId = 0;
-                                    owner.requestOverviewRefresh();
-                                });
-                                return G_SOURCE_REMOVE;
-                            },
-                            retryState,
-                            +[](gpointer data) {
-                                delete static_cast<SharedLifetime *>(data);
-                            });
-                    }
-                } else {
-                    savedStatusHash.clear();
-                    savedStatusRetryCount = 0;
-                }
+                savedStatusHash.clear();
             }
         } else if (current) {
             presentError(error == nullptr || error->message == nullptr
@@ -1240,28 +1282,26 @@ private:
     std::filesystem::path remote;
     Environment environment;
 
-    bool actionBusy = false;
     bool restoringTheme = false;
-    bool savedFeedback = false;
+    bool runtimeHealthy = false;
+    bool pendingDefaultsToast = false;
+    bool suppressNextSaveToast = false;
     std::string appliedTheme;
-    std::string editStatusText;
     std::string savedStatusHash;
-    unsigned savedStatusRetryCount = 0;
-    guint savedStatusRetrySourceId = 0;
+    std::string pendingIssueKey;
+    std::optional<core::ModernIMESettings> undoSnapshot;
+    guint autoSaveSourceId = 0;
+    guint toastTimerSourceId = 0;
+    ToastAction pendingToastAction = ToastAction::None;
 
     GtkWidget *stack = nullptr;
     GtkWidget *navigationBox = nullptr;
     GtkWidget *searchEntry = nullptr;
     GtkWidget *searchPopover = nullptr;
     GtkWidget *searchResults = nullptr;
-    GtkWidget *editState = nullptr;
-    GtkWidget *changeSummary = nullptr;
-    GtkWidget *contentDraft = nullptr;
-    GtkWidget *taskStatus = nullptr;
-    GtkWidget *taskMessageButton = nullptr;
-    std::string taskMessage;
-    GtkWidget *restoreButton = nullptr;
-    GtkWidget *saveButton = nullptr;
+    GtkWidget *toastBox = nullptr;
+    GtkWidget *toastLabel = nullptr;
+    GtkWidget *toastActionButton = nullptr;
     std::vector<std::pair<SettingsPageId, GtkWidget *>> navigationButtons;
 
     std::unique_ptr<OverviewPage> overviewPage;

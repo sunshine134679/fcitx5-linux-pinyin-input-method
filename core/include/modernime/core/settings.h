@@ -21,9 +21,10 @@ enum class CandidateShape { Rounded, Square, Capsule };
 enum class CandidateStyle { Minimal, Standard, Textured };
 enum class CandidateSpacing { Compact, Standard, Spacious };
 struct ClientThemeOption { std::string_view key; std::string_view label; };
-inline constexpr std::array<ClientThemeOption, 7> kClientThemes{{
+inline constexpr std::array<ClientThemeOption, 8> kClientThemes{{
     ClientThemeOption{"blue", "晴空蓝"}, {"jade", "青竹绿"}, {"night", "深海夜"},
-    {"amber", "暖砂橙"}, {"rose", "玫瑰粉"}, {"lavender", "雾紫"}, {"contrast", "高对比"}}};
+    {"amber", "暖砂橙"}, {"rose", "玫瑰粉"}, {"lavender", "雾紫"},
+    {"contrast", "高对比"}, {"system", "跟随系统"}}};
 struct CandidateThemeOption { CandidateTheme value; std::string_view key; std::string_view label; };
 struct CandidateShapeOption { CandidateShape value; std::string_view key; std::string_view label; };
 struct CandidateStyleOption { CandidateStyle value; std::string_view key; std::string_view label; };
@@ -73,6 +74,8 @@ struct ModernIMESettings final {
     bool englishDefinitionEnabled = false;
     bool characterExtractionEnabled = true;
     std::string clientTheme = "blue";
+    bool syncCandidateTheme = false;
+    bool onboardingCompleted = false;
     FuzzyPinyinOptions fuzzyPinyin;
     PinyinScheme pinyinScheme = PinyinScheme::Full;
     bool typoCorrectionEnabled = true;

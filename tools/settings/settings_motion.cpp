@@ -254,7 +254,7 @@ public:
         return found && rect.width > 0 && rect.height > 0;
     }
     void transitionStatus(unsigned duration) {
-        if (!enabled()) return;
+        if (!edit || !enabled()) return;
         gtk_widget_set_opacity(edit, 1);
         oldStatus = snapshot(edit);
         if (!oldStatus) return;
@@ -264,6 +264,8 @@ public:
         ensureTick();
     }
     void messageFade(bool visible) {
+        if (!message) return;
+        if (visible) gtk_widget_show(message);
         messageFrom = gtk_widget_get_opacity(message);
         messageTo = visible ? 1 : 0;
         if (visible && !messageMoving) messageFrom = 0;
@@ -274,13 +276,18 @@ public:
     }
     void finishMessage() {
         messageMoving = false;
+        if (!message) return;
         gtk_widget_set_opacity(message, messageTo);
-        if (messageTo == 0) gtk_label_set_text(GTK_LABEL(message), "");
+        if (messageTo == 0) {
+            if (GTK_IS_LABEL(message)) gtk_label_set_text(GTK_LABEL(message), "");
+            else gtk_widget_hide(message);
+        }
     }
     void finish() {
         if (tick) { gtk_widget_remove_tick_callback(content, tick); tick = 0; }
         finishTheme(); cancelHint(); moving = false; navOpacity = 1;
-        oldStatus.reset(); gtk_widget_set_opacity(edit, 1);
+        oldStatus.reset();
+        if (edit) gtk_widget_set_opacity(edit, 1);
         finishMessage(); gtk_widget_queue_draw(navigation);
     }
     void advance(gint64 time) {
@@ -323,12 +330,12 @@ public:
             hintAlpha = ms < 100 ? ease(ms / 100) : ms < 350 ? 1 : 1 - ease((ms - 350) / 350);
             if (ms >= 700) cancelHint();
         }
-        if (oldStatus) {
+        if (oldStatus && edit) {
             const double p = ease(elapsed(time, statusStart, statusDuration));
             gtk_widget_set_opacity(edit, p);
             if (p >= 1) oldStatus.reset();
         }
-        if (messageMoving) {
+        if (messageMoving && message) {
             const double p = ease(elapsed(time, messageStart, 120));
             gtk_widget_set_opacity(message, messageFrom + (messageTo - messageFrom) * p);
             if (p >= 1) finishMessage();
@@ -358,7 +365,7 @@ public:
                 cairo_set_line_width(cr, 1); cairo_stroke(cr);
             }
         }
-        if (oldStatus) {
+        if (oldStatus && edit) {
             cairo_set_source_surface(cr, oldStatus.get(), statusRect.x, statusRect.y);
             cairo_paint_with_alpha(cr, 1 - gtk_widget_get_opacity(edit));
         }

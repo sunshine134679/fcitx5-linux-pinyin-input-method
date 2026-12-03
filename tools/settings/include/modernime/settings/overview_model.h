@@ -11,6 +11,7 @@
 namespace modernime::settings {
 
 enum class OverviewSetupAction { None, Configure, Install, Start, Reload, Activate, DesktopPanel };
+enum class OverviewHealth { Healthy, Warning, Error };
 
 struct OverviewNotice final {
     SettingsPageId destination;
@@ -19,12 +20,16 @@ struct OverviewNotice final {
 
 struct OverviewSnapshot final {
     std::string runtimeSummary;
+    OverviewHealth health = OverviewHealth::Healthy;
     OverviewSetupAction setupAction = OverviewSetupAction::None;
     std::string setupDescription;
     std::string setupActionLabel;
     std::string clipboardShortcut;
     std::string defaultMode;
     std::string toggleKey;
+    std::string schemeLabel;
+    std::string punctuationLabel;
+    bool running = false;
     std::size_t dictionaryEntries = 0;
     std::size_t clipboardEntries = 0;
     std::size_t learningEntries = 0;

@@ -89,14 +89,22 @@ void testCollectsOverviewFromPersistedData() {
                "active engine does not hide a missing desktop candidate panel");
     runtime.desktopPanel = {};
     runtime.modernimeActive = false;
+    runtime.inputContextAvailable = false;
     auto settings = modernime::core::defaultSettings();
     settings.pinyinScheme = modernime::core::PinyinScheme::Xiaohe;
     settings.clipboardTrigger = "V+3";
     const auto ready = modernime::settings::collectOverviewSnapshot(paths, settings, runtime);
-    assertTrue(ready.setupAction == modernime::settings::OverviewSetupAction::Activate &&
-                   ready.setupDescription == "ModernIME 未激活" &&
+    assertTrue(ready.setupAction == modernime::settings::OverviewSetupAction::None &&
+                   ready.health == modernime::settings::OverviewHealth::Healthy &&
+                   ready.runtimeSummary == "ModernIME 已就绪" &&
                    ready.clipboardShortcut.find("V+3") != std::string::npos,
-               "setup uses activation and current input preferences");
+               "ready state without active input context avoids contradictory setup action");
+    runtime.inputContextAvailable = true;
+    const auto inactiveInContext = modernime::settings::collectOverviewSnapshot(paths, settings, runtime);
+    assertTrue(inactiveInContext.setupAction == modernime::settings::OverviewSetupAction::Activate &&
+                   inactiveInContext.health == modernime::settings::OverviewHealth::Warning &&
+                   inactiveInContext.runtimeSummary == "ModernIME 未在当前应用激活",
+               "active input context without modernime proposes switching");
     settings.inputEnabled = false;
     assertTrue(modernime::settings::collectOverviewSnapshot(paths, settings, runtime).setupAction ==
                    modernime::settings::OverviewSetupAction::Configure,

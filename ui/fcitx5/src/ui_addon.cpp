@@ -614,9 +614,45 @@ void toggleInputMethod(GtkMenuItem *, gpointer data) {
     }
 }
 
+void togglePunctuation(GtkMenuItem *, gpointer) {
+    const auto *xdgConfigHome = std::getenv("XDG_CONFIG_HOME");
+    const auto *xdgDataHome = std::getenv("XDG_DATA_HOME");
+    const auto *home = std::getenv("HOME");
+    const auto path = core::SettingsPaths::fromEnvironment(
+        xdgConfigHome == nullptr ? std::string_view{} : std::string_view(xdgConfigHome),
+        xdgDataHome == nullptr ? std::string_view{} : std::string_view(xdgDataHome),
+        home == nullptr ? std::string_view{} : std::string_view(home)).settingsFile;
+    const auto loaded = core::SettingsStore::load(path);
+    if (loaded.isIoError()) {
+        return;
+    }
+    auto updated = loaded.settings;
+    updated.punctuationEnabled = !updated.punctuationEnabled;
+    core::SettingsStore::saveWithResult(
+        path, updated,
+        core::SettingsExpectedBaseline::fromLoadResult(loaded),
+        &loaded.rawLines);
+}
+
+void toggleTraditionalScript(GtkMenuItem *, gpointer data) {
+    if (auto *instance = static_cast<fcitx::Instance *>(data);
+        instance != nullptr) {
+        auto *context = instance->lastFocusedInputContext();
+        auto *action = instance->userInterfaceManager().lookupAction("chttrans");
+        if (!action) {
+            instance->addonManager().addon("chttrans", true);
+            action = instance->userInterfaceManager().lookupAction("chttrans");
+        }
+        if (action && context) {
+            action->activate(context);
+        }
+    }
+}
+
 void openSettings(GtkMenuItem *, gpointer data) {
     static const char moduleAnchor = 0;
-    fcitx5::openSettingsPage(static_cast<const char *>(data), &moduleAnchor);
+    const auto *shortcut = static_cast<const fcitx5::SettingsShortcut *>(data);
+    fcitx5::openSettingsPage(shortcut->page, &moduleAnchor, shortcut->target);
 }
 
 gboolean drawCallback(GtkWidget *, cairo_t *context, gpointer data) {
@@ -751,11 +787,29 @@ ModernIMEUserInterface::ModernIMEUserInterface(fcitx::Instance *instance)
         g_signal_connect(indicatorItem, "activate",
                          G_CALLBACK(toggleInputMethod), instance);
         gtk_menu_shell_append(GTK_MENU_SHELL(impl_->indicatorMenu), indicatorItem);
+
+        auto *punctuationItem = gtk_menu_item_new_with_label("切换中文标点");
+        g_signal_connect(punctuationItem, "activate",
+                         G_CALLBACK(togglePunctuation), nullptr);
+        gtk_menu_shell_append(GTK_MENU_SHELL(impl_->indicatorMenu), punctuationItem);
+
+        if (instance && (instance->userInterfaceManager().lookupAction("chttrans") ||
+                         instance->addonManager().addon("chttrans", true))) {
+            auto *scriptItem = gtk_menu_item_new_with_label("切换简繁体");
+            g_signal_connect(scriptItem, "activate",
+                             G_CALLBACK(toggleTraditionalScript), instance);
+            gtk_menu_shell_append(GTK_MENU_SHELL(impl_->indicatorMenu), scriptItem);
+        }
+
         gtk_menu_shell_append(GTK_MENU_SHELL(impl_->indicatorMenu), gtk_separator_menu_item_new());
-        for (const auto &shortcut : fcitx5::settingsShortcuts) {
+        for (std::size_t i = 0; i < fcitx5::settingsShortcuts.size(); ++i) {
+            const auto &shortcut = fcitx5::settingsShortcuts[i];
+            if (i == 4) {
+                gtk_menu_shell_append(GTK_MENU_SHELL(impl_->indicatorMenu), gtk_separator_menu_item_new());
+            }
             auto *item = gtk_menu_item_new_with_label(shortcut.label);
             g_signal_connect(item, "activate", G_CALLBACK(openSettings),
-                             const_cast<char *>(shortcut.page));
+                             const_cast<fcitx5::SettingsShortcut *>(&shortcut));
             gtk_menu_shell_append(GTK_MENU_SHELL(impl_->indicatorMenu), item);
         }
         gtk_widget_show_all(impl_->indicatorMenu);

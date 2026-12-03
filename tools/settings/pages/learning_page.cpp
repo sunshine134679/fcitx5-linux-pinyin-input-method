@@ -77,12 +77,12 @@ public:
                                 "启用或关闭本地上下文候选排序");
         gtk_box_pack_start(GTK_BOX(learningSection),
                            createSettingRow("记忆用户候选选择",
-                                            "",
+                                            "自动记住你主动选择过的词条，下次输入优先排在前面。",
                                             learningEnabled),
                            FALSE, FALSE, 0);
         gtk_box_pack_start(GTK_BOX(learningSection),
                            createSettingRow("根据前后文调整候选排序",
-                                            "",
+                                            "结合输入光标前后的语境智能调整候选词顺序。",
                                             contextLearning),
                            FALSE, FALSE, 0);
         auto *dataSection = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);

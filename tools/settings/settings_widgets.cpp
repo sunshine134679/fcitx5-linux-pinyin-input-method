@@ -5,7 +5,9 @@
 #include "modernime/settings/settings_shell_state.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -38,6 +40,80 @@ const ClientPalette &clientPalette(std::string_view key) {
     };
     for (const auto &palette : palettes) if (palette.key == key) return palette;
     return palettes[0];
+}
+
+bool containsAsciiCaseInsensitive(std::string_view haystack, std::string_view needle) {
+    if (needle.empty() || haystack.size() < needle.size()) return false;
+    for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool matched = true;
+        for (std::size_t j = 0; j < needle.size(); ++j) {
+            if (std::tolower(static_cast<unsigned char>(haystack[i + j])) !=
+                std::tolower(static_cast<unsigned char>(needle[j]))) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) return true;
+    }
+    return false;
+}
+
+bool detectSystemDarkTheme() {
+    if (const char *gtkTheme = std::getenv("GTK_THEME"); gtkTheme != nullptr && *gtkTheme != '\0') {
+        if (containsAsciiCaseInsensitive(gtkTheme, "dark")) {
+            return true;
+        }
+        if (containsAsciiCaseInsensitive(gtkTheme, "light")) {
+            return false;
+        }
+    }
+    if (auto *source = g_settings_schema_source_get_default()) {
+        if (auto *schema = g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE)) {
+            auto *gsettings = g_settings_new_full(schema, nullptr, nullptr);
+            const bool hasColorScheme = g_settings_schema_has_key(schema, "color-scheme");
+            g_settings_schema_unref(schema);
+            if (gsettings != nullptr) {
+                bool determined = false;
+                bool dark = false;
+                if (hasColorScheme) {
+                    gchar *scheme = g_settings_get_string(gsettings, "color-scheme");
+                    if (scheme != nullptr) {
+                        if (std::string_view(scheme) == "prefer-dark") {
+                            determined = true;
+                            dark = true;
+                        } else if (std::string_view(scheme) == "prefer-light") {
+                            determined = true;
+                            dark = false;
+                        }
+                        g_free(scheme);
+                    }
+                }
+                if (!determined) {
+                    gchar *themeName = g_settings_get_string(gsettings, "gtk-theme");
+                    if (themeName != nullptr) {
+                        if (containsAsciiCaseInsensitive(themeName, "dark")) {
+                            determined = true;
+                            dark = true;
+                        }
+                        g_free(themeName);
+                    }
+                }
+                g_object_unref(gsettings);
+                if (determined) return dark;
+            }
+        }
+    }
+    if (auto *settings = gtk_settings_get_default()) {
+        constexpr const char *kOriginalDarkKey = "modernime-original-prefer-dark";
+        if (g_object_get_data(G_OBJECT(settings), kOriginalDarkKey) == nullptr) {
+            gboolean preferDark = FALSE;
+            g_object_get(settings, "gtk-application-prefer-dark-theme", &preferDark, nullptr);
+            g_object_set_data(G_OBJECT(settings), kOriginalDarkKey, GINT_TO_POINTER(preferDark ? 2 : 1));
+        }
+        const int stored = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(settings), kOriginalDarkKey));
+        if (stored == 2) return true;
+    }
+    return false;
 }
 
 void addStyleClass(GtkWidget *widget, std::string_view className) {
@@ -282,23 +358,6 @@ void setDialogResponseAccessibility(GtkDialog *dialog, int response,
 }
 
 GtkWidget *createSettingsPageIcon(SettingsPageId page, int size) {
-    const char *name = nullptr;
-    switch (page) {
-    case SettingsPageId::Overview: name = "go-home-symbolic"; break;
-    case SettingsPageId::Input: name = "input-keyboard-symbolic"; break;
-    case SettingsPageId::Dictionary: name = "accessories-dictionary-symbolic"; break;
-    case SettingsPageId::Clipboard: name = "edit-paste-symbolic"; break;
-    case SettingsPageId::Updates: name = "software-update-available-symbolic"; break;
-    case SettingsPageId::Diagnostics: name = "utilities-system-monitor-symbolic"; break;
-    case SettingsPageId::Candidates:
-    case SettingsPageId::Learning: break;
-    }
-    if (name) {
-        auto *icon = gtk_image_new_from_icon_name(name, GTK_ICON_SIZE_BUTTON);
-        gtk_image_set_pixel_size(GTK_IMAGE(icon), size);
-        return icon;
-    }
-
     auto *icon = gtk_drawing_area_new();
     gtk_widget_set_size_request(icon, size, size);
     gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
@@ -317,30 +376,86 @@ GtkWidget *createSettingsPageIcon(SettingsPageId page, int size) {
         gdk_cairo_set_source_rgba(cr, &ink);
         cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
         cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-        if (static_cast<SettingsPageId>(GPOINTER_TO_INT(data)) == SettingsPageId::Candidates) {
-            cairo_scale(cr, pixels / 24.0, pixels / 24.0);
-            cairo_set_line_width(cr, 1.4);
-            // A selected candidate and two alternatives, above three palette dots.
-            cairo_new_sub_path(cr);
-            cairo_arc(cr, 19, 6, 2, -G_PI / 2, 0);
-            cairo_arc(cr, 19, 12, 2, 0, G_PI / 2);
-            cairo_arc(cr, 5, 12, 2, G_PI / 2, G_PI);
-            cairo_arc(cr, 5, 6, 2, G_PI, 3 * G_PI / 2);
-            cairo_close_path(cr);
+        cairo_scale(cr, pixels / 24.0, pixels / 24.0);
+        cairo_set_line_width(cr, 1.65);
+
+        const auto rounded = [](cairo_t *ctx, double x, double y, double w, double h, double r) {
+            constexpr double pi = 3.141592653589793;
+            cairo_new_sub_path(ctx);
+            cairo_arc(ctx, x + w - r, y + r, r, -pi / 2.0, 0);
+            cairo_arc(ctx, x + w - r, y + h - r, r, 0, pi / 2.0);
+            cairo_arc(ctx, x + r, y + h - r, r, pi / 2.0, pi);
+            cairo_arc(ctx, x + r, y + r, r, pi, 3.0 * pi / 2.0);
+            cairo_close_path(ctx);
+        };
+
+        switch (static_cast<SettingsPageId>(GPOINTER_TO_INT(data))) {
+        case SettingsPageId::Overview:
+            rounded(cr, 3.5, 3.5, 7.2, 7.2, 2.0);
             cairo_stroke(cr);
-            cairo_rectangle(cr, 5.5, 6.5, 4.5, 5);
+            rounded(cr, 13.3, 3.5, 7.2, 7.2, 2.0);
+            cairo_stroke(cr);
+            rounded(cr, 3.5, 13.3, 7.2, 7.2, 2.0);
+            cairo_stroke(cr);
+            rounded(cr, 13.3, 13.3, 7.2, 7.2, 2.0);
+            cairo_stroke(cr);
+            break;
+        case SettingsPageId::Input:
+            rounded(cr, 2.5, 5.5, 19.0, 13.0, 2.8);
+            cairo_stroke(cr);
+            for (double x : {6.5, 10.2, 13.8, 17.5}) {
+                cairo_move_to(cr, x, 9.5);
+                cairo_line_to(cr, x + 0.01, 9.5);
+            }
+            for (double x : {7.8, 12.0, 16.2}) {
+                cairo_move_to(cr, x, 12.6);
+                cairo_line_to(cr, x + 0.01, 12.6);
+            }
+            cairo_stroke(cr);
+            cairo_move_to(cr, 8.0, 15.6);
+            cairo_line_to(cr, 16.0, 15.6);
+            cairo_stroke(cr);
+            break;
+        case SettingsPageId::Candidates:
+            rounded(cr, 2.8, 4.2, 18.4, 8.2, 2.4);
+            cairo_stroke(cr);
+            rounded(cr, 5.2, 6.2, 5.0, 4.2, 1.2);
             cairo_fill(cr);
-            cairo_move_to(cr, 12.5, 9); cairo_line_to(cr, 14, 9);
-            cairo_move_to(cr, 17, 9); cairo_line_to(cr, 18.5, 9);
+            cairo_move_to(cr, 12.4, 8.3); cairo_line_to(cr, 14.3, 8.3);
+            cairo_move_to(cr, 16.8, 8.3); cairo_line_to(cr, 18.7, 8.3);
             cairo_stroke(cr);
-            cairo_arc(cr, 7, 19, 1.4, 0, 2 * G_PI); cairo_fill(cr);
-            cairo_arc(cr, 12, 19, 1.4, 0, 2 * G_PI); cairo_stroke(cr);
-            cairo_arc(cr, 17, 19, 1.4, 0, 2 * G_PI); cairo_stroke(cr);
-            cairo_move_to(cr, 17, 17.6); cairo_line_to(cr, 17, 20.4); cairo_stroke(cr);
-        } else {
-            cairo_scale(cr, pixels / 16.0, pixels / 16.0);
-            cairo_set_line_width(cr, 1.2);
-            // Reuse the same compact brain in the sidebar and overview.
+            cairo_arc(cr, 6.8, 17.5, 1.6, 0, 2 * G_PI); cairo_fill(cr);
+            cairo_arc(cr, 12.0, 17.5, 1.6, 0, 2 * G_PI); cairo_stroke(cr);
+            cairo_arc(cr, 17.2, 17.5, 1.6, 0, 2 * G_PI); cairo_stroke(cr);
+            break;
+        case SettingsPageId::Dictionary:
+            rounded(cr, 4.2, 3.2, 15.6, 17.6, 2.2);
+            cairo_stroke(cr);
+            cairo_move_to(cr, 8.2, 3.4);
+            cairo_line_to(cr, 8.2, 20.6);
+            cairo_move_to(cr, 11.4, 8.2);
+            cairo_line_to(cr, 16.4, 8.2);
+            cairo_move_to(cr, 11.4, 12.0);
+            cairo_line_to(cr, 16.4, 12.0);
+            cairo_move_to(cr, 11.4, 15.8);
+            cairo_line_to(cr, 14.8, 15.8);
+            cairo_stroke(cr);
+            break;
+        case SettingsPageId::Clipboard:
+            rounded(cr, 4.8, 5.2, 14.4, 15.6, 2.2);
+            cairo_stroke(cr);
+            rounded(cr, 8.6, 2.8, 6.8, 3.8, 1.2);
+            cairo_stroke(cr);
+            cairo_move_to(cr, 8.4, 11.0);
+            cairo_line_to(cr, 15.6, 11.0);
+            cairo_move_to(cr, 8.4, 14.8);
+            cairo_line_to(cr, 13.6, 14.8);
+            cairo_stroke(cr);
+            break;
+        case SettingsPageId::Learning:
+            cairo_save(cr);
+            cairo_scale(cr, 24.0 / 16.0, 24.0 / 16.0);
+            cairo_set_line_width(cr, 1.15);
             cairo_move_to(cr, 8, 3.2);
             cairo_curve_to(cr, 7.5, 1.1, 4.5, 1.1, 4, 3.1);
             cairo_curve_to(cr, 1.6, 3.1, 1, 5.9, 2.5, 7.3);
@@ -359,6 +474,29 @@ GtkWidget *createSettingsPageIcon(SettingsPageId page, int size) {
             cairo_curve_to(cr, 5.8, 9.4, 7.3, 9.8, 8, 11);
             cairo_curve_to(cr, 8.7, 9.8, 10.2, 9.4, 11.4, 10.4);
             cairo_stroke(cr);
+            cairo_restore(cr);
+            break;
+        case SettingsPageId::Updates:
+            cairo_move_to(cr, 12.0, 15.2);
+            cairo_line_to(cr, 12.0, 4.5);
+            cairo_move_to(cr, 7.8, 8.6);
+            cairo_line_to(cr, 12.0, 4.3);
+            cairo_line_to(cr, 16.2, 8.6);
+            cairo_move_to(cr, 5.0, 18.8);
+            cairo_line_to(cr, 19.0, 18.8);
+            cairo_stroke(cr);
+            break;
+        case SettingsPageId::Diagnostics:
+            rounded(cr, 3.0, 4.2, 18.0, 15.6, 2.6);
+            cairo_stroke(cr);
+            cairo_move_to(cr, 6.0, 12.2);
+            cairo_line_to(cr, 9.0, 12.2);
+            cairo_line_to(cr, 10.8, 8.4);
+            cairo_line_to(cr, 13.4, 15.8);
+            cairo_line_to(cr, 15.2, 12.2);
+            cairo_line_to(cr, 18.0, 12.2);
+            cairo_stroke(cr);
+            break;
         }
         cairo_restore(cr);
         return FALSE;
@@ -478,7 +616,6 @@ std::string_view settingsStyles() {
             background-color: @theme_bg_color;
             color: @theme_fg_color;
             border-radius: 12px;
-            font-family: "Noto Sans CJK SC", "Noto Sans", sans-serif;
             font-size: 14px;
         }
 
@@ -785,7 +922,7 @@ std::string_view settingsStyles() {
         }
 
         .modernime-setting-row {
-            padding: 10px 0;
+            padding: 12px 0;
             border-bottom: 1px solid alpha(@borders, 0.7);
         }
 
@@ -800,8 +937,133 @@ std::string_view settingsStyles() {
         }
 
         .modernime-setting-desc {
-            font-size: 12.5px;
+            font-size: 12px;
             color: @insensitive_fg_color;
+        }
+
+        /* Overview workbench & onboarding */
+        .modernime-status-dot {
+            min-width: 9px;
+            min-height: 9px;
+            border-radius: 999px;
+            background-color: @success_color;
+        }
+        .modernime-status-dot.warning { background-color: @warning_color; }
+        .modernime-status-dot.error { background-color: @error_color; }
+        .modernime-overview-hero {
+            padding: 12px 16px;
+        }
+        .modernime-compact-card {
+            padding: 13px 18px;
+        }
+        .modernime-compact-card .modernime-section-title {
+            margin-bottom: 6px;
+        }
+        .modernime-compact-card .modernime-setting-row {
+            padding: 8px 0;
+        }
+        .modernime-overview-status-label { font-size: 15px; font-weight: 600; color: @theme_fg_color; }
+        .modernime-overview-meta { font-size: 12.5px; color: @insensitive_fg_color; }
+        .modernime-overview-tile {
+            border: 1px solid @borders;
+            border-radius: 9px;
+            background-color: @theme_base_color;
+            padding: 10px 14px;
+            box-shadow: none;
+        }
+        .modernime-settings button.modernime-overview-tile:hover {
+            background-color: @modernime_hover_color;
+            border-color: @modernime_control_border;
+        }
+        .modernime-settings button.modernime-overview-tile:active {
+            background-color: @modernime_pressed_color;
+        }
+        .modernime-overview-tile-count { font-size: 20px; font-weight: 600; color: @theme_fg_color; }
+        .modernime-overview-tile-title { font-size: 13px; color: @insensitive_fg_color; }
+        .modernime-onboarding-card {
+            border: 1px solid @modernime_nav_border_color;
+            border-radius: 10px;
+            background-color: @theme_base_color;
+            padding: 16px 18px;
+        }
+        .modernime-onboarding-step {
+            font-size: 12px;
+            font-weight: 600;
+            color: @modernime_nav_fg_color;
+        }
+        .modernime-sandbox-entry {
+            min-height: 32px;
+            padding: 6px 12px;
+            border-radius: 8px;
+        }
+
+        /* Candidate theme swatch grid */
+        .modernime-theme-grid { background-color: transparent; }
+        .modernime-theme-grid > flowboxchild { padding: 0; outline: none; }
+        .modernime-settings button.modernime-theme-tile {
+            border: 1px solid @borders;
+            border-radius: 8px;
+            background-color: @modernime_control_surface;
+            padding: 8px 10px;
+            min-width: 0;
+            box-shadow: none;
+        }
+        .modernime-settings button.modernime-theme-tile:hover {
+            background-color: @modernime_hover_color;
+            border-color: @modernime_control_border;
+        }
+        .modernime-settings button.modernime-theme-tile:checked {
+            background-color: @modernime_accent_surface;
+            border-color: @theme_selected_bg_color;
+            color: @modernime_nav_fg_color;
+            font-weight: 600;
+        }
+        .modernime-settings button.modernime-theme-tile:checked label {
+            color: @modernime_nav_fg_color;
+        }
+
+        /* Floating Toast */
+        .modernime-toast {
+            background-color: @theme_base_color;
+            border: 1px solid @modernime_control_border;
+            border-radius: 999px;
+            padding: 7px 14px;
+            box-shadow: 0 6px 20px alpha(@modernime_shadow, 0.14);
+        }
+        .modernime-toast.error {
+            border-color: alpha(@error_color, 0.55);
+        }
+        .modernime-toast.error label { color: @error_color; }
+        .modernime-toast.warning {
+            border-color: alpha(@warning_color, 0.55);
+        }
+        .modernime-toast-text { font-size: 13px; font-weight: 500; color: @theme_fg_color; }
+        .modernime-settings button.modernime-toast-action {
+            min-height: 20px;
+            padding: 2px 10px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            color: @modernime_nav_fg_color;
+            background-color: @modernime_accent_surface;
+            border-color: transparent;
+        }
+        .modernime-settings button.modernime-toast-action:hover {
+            background-color: @modernime_pressed_color;
+        }
+        .modernime-settings button.modernime-sidebar-version {
+            background-color: transparent;
+            border-color: transparent;
+            box-shadow: none;
+            padding: 4px 0;
+            min-height: 0;
+            font-size: 12px;
+            color: @modernime_sidebar_muted;
+        }
+        .modernime-settings button.modernime-sidebar-version:hover {
+            color: @modernime_sidebar_ink;
+            background-color: transparent;
+            border-color: transparent;
         }
 
         /* Overview is a native status and destination list, without a trial field. */
@@ -1086,6 +1348,12 @@ std::string_view settingsStyles() {
 
         /* The production candidate renderer is the focal surface of this workspace. */
         .modernime-preview-card { border: 1px solid @borders; border-radius: 9px; background-color: @modernime_inset_color; box-shadow: none; padding: 14px 18px; margin-bottom: 4px; }
+        .modernime-preview-card scrolledwindow,
+        .modernime-preview-card viewport,
+        .modernime-preview-card drawingarea {
+            background-color: transparent;
+            border: none;
+        }
 
         .modernime-candidate-workspace,
         .modernime-candidate-workspace viewport,
@@ -1769,9 +2037,27 @@ std::string_view settingsStyles() {
     )css";
 }
 
+std::string_view resolveClientTheme(std::string_view theme) {
+    if (theme == "system") {
+        return detectSystemDarkTheme() ? "night" : "blue";
+    }
+    return clientPalette(theme).key;
+}
+
+bool isDarkClientTheme(std::string_view theme) {
+    return clientPalette(resolveClientTheme(theme)).dark;
+}
+
 void installSettingsStyles() { applySettingsTheme("blue"); }
 
 std::array<GdkRGBA, 3> settingsThemeColors(std::string_view theme) {
+    if (theme == "system") {
+        std::array<GdkRGBA, 3> colors{};
+        gdk_rgba_parse(&colors[0], "#f5f6f7");
+        gdk_rgba_parse(&colors[1], "#212e3e");
+        gdk_rgba_parse(&colors[2], "#3869d4");
+        return colors;
+    }
     const auto &palette = clientPalette(theme);
     std::array<GdkRGBA, 3> colors{};
     gdk_rgba_parse(&colors[0], palette.surface);
@@ -1781,13 +2067,24 @@ std::array<GdkRGBA, 3> settingsThemeColors(std::string_view theme) {
 }
 
 void applySettingsTheme(std::string_view theme) {
+    const auto resolved = resolveClientTheme(theme);
     auto *screen = gdk_screen_get_default();
     if (screen == nullptr) return;
+    if (auto *settings = gtk_settings_get_default()) {
+        constexpr const char *kOriginalDarkKey = "modernime-original-prefer-dark";
+        if (g_object_get_data(G_OBJECT(settings), kOriginalDarkKey) == nullptr) {
+            gboolean preferDark = FALSE;
+            g_object_get(settings, "gtk-application-prefer-dark-theme", &preferDark, nullptr);
+            g_object_set_data(G_OBJECT(settings), kOriginalDarkKey, GINT_TO_POINTER(preferDark ? 2 : 1));
+        }
+        g_object_set(settings, "gtk-application-prefer-dark-theme",
+                     clientPalette(resolved).dark ? TRUE : FALSE, nullptr);
+    }
     constexpr const char *providerKey = "modernime-settings-css-provider";
     constexpr const char *cacheKey = "modernime-settings-css-cache";
     constexpr const char *themeKey = "modernime-settings-css-theme";
     const auto *previous = static_cast<const char *>(g_object_get_data(G_OBJECT(screen), themeKey));
-    if (previous != nullptr && theme == previous) return;
+    if (previous != nullptr && resolved == previous) return;
     using StyleCache = std::unordered_map<std::string, detail::GObjectHandle<GtkCssProvider>>;
     auto *cache = static_cast<StyleCache *>(g_object_get_data(G_OBJECT(screen), cacheKey));
     if (!cache) {
@@ -1801,15 +2098,15 @@ void applySettingsTheme(std::string_view theme) {
         gtk_style_context_add_provider_for_screen(screen, GTK_STYLE_PROVIDER(provider),
                                                   GTK_STYLE_PROVIDER_PRIORITY_USER);
         g_object_set_data(G_OBJECT(screen), providerKey, provider);
-        g_object_set_data_full(G_OBJECT(screen), themeKey, g_strdup(std::string(theme).c_str()), g_free);
+        g_object_set_data_full(G_OBJECT(screen), themeKey, g_strdup(std::string(resolved).c_str()), g_free);
     };
-    if (const auto cached = cache->find(std::string(theme)); cached != cache->end()) {
+    if (const auto cached = cache->find(std::string(resolved)); cached != cache->end()) {
         activate(cached->second.get());
         return;
     }
     auto provider = detail::GObjectHandle<GtkCssProvider>::adopt(gtk_css_provider_new());
     std::string css(settingsStyles());
-    const auto &palette = clientPalette(theme);
+    const auto &palette = clientPalette(resolved);
     const auto define = [&](const char *name, const std::string &value) {
         css += "\n@define-color " + std::string(name) + " " + value + ";";
     };
@@ -1852,7 +2149,7 @@ void applySettingsTheme(std::string_view theme) {
         define("warning_color", "#efc16b");
         define("error_color", "#ff9399");
     }
-    if (theme == "contrast") {
+    if (resolved == "contrast") {
         define("modernime_accent_surface", "#252525");
         define("modernime_hover_color", "#303030");
         define("modernime_pressed_color", "#3c3c3c");
@@ -1915,7 +2212,7 @@ void applySettingsTheme(std::string_view theme) {
         return;
     }
     auto *compiled = provider.get();
-    cache->emplace(std::string(theme), std::move(provider));
+    cache->emplace(std::string(resolved), std::move(provider));
     activate(compiled);
 }
 
@@ -2019,6 +2316,19 @@ GtkWidget *createScrollablePage(GtkWidget *page) {
     gtk_widget_set_halign(page, GTK_ALIGN_FILL);
     gtk_widget_set_valign(page, GTK_ALIGN_FILL);
     gtk_container_add(GTK_CONTAINER(surface), pageGuard.release());
+    g_signal_connect(surface, "size-allocate",
+        G_CALLBACK(+[](GtkWidget *container, GtkAllocation *allocation, gpointer) {
+            auto *child = gtk_bin_get_child(GTK_BIN(container));
+            if (child == nullptr || allocation->width <= 1) return;
+            constexpr int kMaxPageContentWidth = 760;
+            constexpr int kMinPageMargin = 24;
+            const int desiredMargin = std::max(kMinPageMargin, (allocation->width - kMaxPageContentWidth) / 2);
+            if (gtk_widget_get_margin_start(child) != desiredMargin) {
+                gtk_widget_set_margin_start(child, desiredMargin);
+                gtk_widget_set_margin_end(child, desiredMargin);
+            }
+        }),
+        nullptr);
     if (g_object_get_data(G_OBJECT(page), "modernime-page-self-scrolling")) {
         return surfaceGuard.release();
     }
@@ -2086,6 +2396,16 @@ GtkWidget *createSettingRow(std::string_view title,
     gtk_label_set_max_width_chars(GTK_LABEL(label), 1);
     setAccessibleWidgetText(label, title, "设置名称");
     gtk_box_pack_start(GTK_BOX(textVBox), label, FALSE, FALSE, 0);
+    if (!description.empty()) {
+        auto *desc = gtk_label_new(std::string(description).c_str());
+        addStyleClass(desc, "modernime-setting-desc");
+        gtk_widget_set_halign(desc, GTK_ALIGN_FILL);
+        gtk_label_set_xalign(GTK_LABEL(desc), 0.0F);
+        gtk_label_set_line_wrap(GTK_LABEL(desc), TRUE);
+        gtk_label_set_line_wrap_mode(GTK_LABEL(desc), PANGO_WRAP_WORD_CHAR);
+        gtk_label_set_max_width_chars(GTK_LABEL(desc), 1);
+        gtk_box_pack_start(GTK_BOX(textVBox), desc, FALSE, FALSE, 0);
+    }
     gtk_box_pack_start(GTK_BOX(row), textVBox, TRUE, TRUE, 0);
 
     if (control != nullptr) {
