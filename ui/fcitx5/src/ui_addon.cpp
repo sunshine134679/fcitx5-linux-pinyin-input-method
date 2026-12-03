@@ -793,8 +793,10 @@ ModernIMEUserInterface::ModernIMEUserInterface(fcitx::Instance *instance)
                          G_CALLBACK(togglePunctuation), nullptr);
         gtk_menu_shell_append(GTK_MENU_SHELL(impl_->indicatorMenu), punctuationItem);
 
+        const auto *chttransInfo =
+            instance ? instance->addonManager().addonInfo("chttrans") : nullptr;
         if (instance && (instance->userInterfaceManager().lookupAction("chttrans") ||
-                         instance->addonManager().addon("chttrans", true))) {
+                         (chttransInfo != nullptr && chttransInfo->isEnabled()))) {
             auto *scriptItem = gtk_menu_item_new_with_label("切换简繁体");
             g_signal_connect(scriptItem, "activate",
                              G_CALLBACK(toggleTraditionalScript), instance);

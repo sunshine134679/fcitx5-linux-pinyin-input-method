@@ -1,5 +1,4 @@
 #include "modernime/settings/pages/diagnostics_page.h"
-#include "modernime/settings/application_diagnostics.h"
 #include "modernime/settings/data_bundle_manager.h"
 
 #include "modernime/settings/detail/diagnostics_lifetime.h"
@@ -128,7 +127,6 @@ public:
         page = runtimeBody;
         buildPage();
         page = outerPage;
-        applications = std::make_unique<ApplicationDiagnostics>();
         bundles = std::make_unique<DataBundleManager>(std::move(canRestore), std::move(restored));
         views = gtk_stack_new();
         gtk_stack_set_homogeneous(GTK_STACK(views), FALSE);
@@ -137,12 +135,11 @@ public:
         gtk_stack_add_titled(GTK_STACK(views), runtimeBody, "runtime", "状态");
         gtk_widget_show_all(runtimeBody);
         gtk_stack_set_visible_child_name(GTK_STACK(views), "runtime");
-        gtk_stack_add_titled(GTK_STACK(views), applications->widget(), "applications", "应用诊断");
         gtk_stack_add_titled(GTK_STACK(views), bundles->widget(), "bundles", "备份恢复");
         auto *switcher = gtk_stack_switcher_new();
         gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(views));
         configureSettingsTabSwitcher(switcher, GTK_STACK(views));
-        setAccessibleWidgetText(switcher, "维护分类", "切换状态、应用诊断、备份和更新");
+        setAccessibleWidgetText(switcher, "维护分类", "切换状态、备份恢复和更新");
         gtk_box_pack_start(GTK_BOX(page), switcher, FALSE, FALSE, 0);
         g_object_set_data(G_OBJECT(page), "modernime-page-fixed-content", switcher);
         gtk_box_pack_start(GTK_BOX(page), views, TRUE, TRUE, 0);
@@ -160,7 +157,7 @@ public:
 
     GtkWidget *widget() const { return page; }
 
-    void refresh() { startTask(RuntimeAction::Probe); if (applications) applications->refresh(); }
+    void refresh() { startTask(RuntimeAction::Probe); }
 
     void reload() { startTask(RuntimeAction::Reload); }
 
@@ -191,10 +188,6 @@ public:
         if (updatesWidget && (target.starts_with("updates-") || target == "diagnostics-check-update")) {
             gtk_stack_set_visible_child_name(GTK_STACK(views), "updates");
             return focusUpdates && focusUpdates(target);
-        }
-        if (applications && target.starts_with("application-")) {
-            gtk_stack_set_visible_child_name(GTK_STACK(views), "applications");
-            return applications->focusTarget(target);
         }
         if (bundles && (target.starts_with("bundle-") || target == "data-bundle")) {
             gtk_stack_set_visible_child_name(GTK_STACK(views), "bundles");
@@ -604,7 +597,6 @@ private:
     GtkWidget *updatesWidget = nullptr;
     std::function<void()> refreshUpdates;
     std::function<bool(std::string_view)> focusUpdates;
-    std::unique_ptr<ApplicationDiagnostics> applications;
     std::unique_ptr<DataBundleManager> bundles;
     GtkWidget *panelSection = nullptr;
     GtkWidget *panelTitle = nullptr;
