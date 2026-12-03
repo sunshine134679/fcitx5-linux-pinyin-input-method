@@ -328,7 +328,51 @@ void bindSettingsFocusVisibility(GtkWindow *window) {
     // GTK owns the input modality. Mirror it for CSS instead of clearing the
     // actual focus, which would break keyboard activation and focus return.
     g_signal_connect(window, "notify::focus-visible", G_CALLBACK(update), nullptr);
+    g_signal_connect(window, "button-press-event",
+                     G_CALLBACK(+[](GtkWidget *widget, GdkEventButton *, gpointer) -> gboolean {
+                         if (gtk_window_get_focus_visible(GTK_WINDOW(widget))) {
+                             gtk_window_set_focus_visible(GTK_WINDOW(widget), FALSE);
+                         }
+                         gtk_style_context_remove_class(gtk_widget_get_style_context(widget),
+                                                        "modernime-keyboard-focus");
+                         return FALSE;
+                     }),
+                     nullptr);
     update(G_OBJECT(window), nullptr, nullptr);
+}
+
+void configureSettingsTabSwitcher(GtkWidget *switcher, GtkStack *stack) {
+    if (!switcher || !stack) return;
+    gtk_widget_set_halign(switcher, GTK_ALIGN_START);
+    addStyleClass(switcher, "modernime-dictionary-switcher");
+    g_signal_connect_object(
+        stack, "notify::visible-child",
+        G_CALLBACK(+[](GObject *, GParamSpec *, gpointer data) {
+            auto *widget = GTK_WIDGET(data);
+            auto *toplevel = gtk_widget_get_toplevel(widget);
+            if (!GTK_IS_WINDOW(toplevel)) return;
+            auto *window = GTK_WINDOW(toplevel);
+            auto *focus = gtk_window_get_focus(window);
+            if (!focus || !gtk_widget_is_ancestor(focus, widget)) return;
+            GtkWidget *activeButton = nullptr;
+            auto *children = gtk_container_get_children(GTK_CONTAINER(widget));
+            for (auto *item = children; item; item = item->next) {
+                auto *child = GTK_WIDGET(item->data);
+                if (GTK_IS_TOGGLE_BUTTON(child) && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(child))) {
+                    activeButton = child;
+                    break;
+                }
+            }
+            g_list_free(children);
+            if (activeButton && activeButton != focus) {
+                const gboolean focusVisible = gtk_window_get_focus_visible(window);
+                gtk_widget_grab_focus(activeButton);
+                if (!focusVisible) {
+                    gtk_window_set_focus_visible(window, FALSE);
+                }
+            }
+        }),
+        switcher, static_cast<GConnectFlags>(0));
 }
 
 void setDialogResponseAccessibility(GtkDialog *dialog, int response,
@@ -755,6 +799,9 @@ std::string_view settingsStyles() {
         .modernime-settings .modernime-dictionary-switcher button:hover:not(:checked) {
             color: @theme_fg_color;
             background-color: @modernime_hover_color;
+        }
+        .modernime-settings.modernime-keyboard-focus .modernime-dictionary-switcher button:focus {
+            -gtk-outline-radius: 5px;
         }
         .modernime-style-selector {
             background-color: @modernime_inset_color;
@@ -2274,7 +2321,9 @@ void setPageHeaderAction(GtkWidget *page, GtkWidget *action) {
     auto *headerBox = static_cast<GtkWidget *>(
         g_object_get_data(G_OBJECT(page), "modernime-page-header"));
     if (headerBox != nullptr && GTK_IS_BOX(headerBox)) {
-        if (GTK_IS_BUTTON(action)) addStyleClass(action, "modernime-header-action");
+        if (GTK_IS_BUTTON(action) && !GTK_IS_MENU_BUTTON(action)) {
+            addStyleClass(action, "modernime-header-action");
+        }
         gtk_widget_set_valign(action, GTK_ALIGN_START);
         gtk_widget_set_halign(action, GTK_ALIGN_END);
         gtk_box_pack_end(GTK_BOX(headerBox), action, FALSE, FALSE, 0);

@@ -235,4 +235,50 @@ int main(int argc, char **argv) {
                gtk_widget_get_accessible(chooserAccept))) ==
            "打开当前选中的文件");
     gtk_widget_destroy(chooser);
+
+    // Tab switcher focus sync + clearing keyboard focus style on pointer press.
+    auto *tabWindow = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tabWindow), "modernime-settings");
+    bindSettingsFocusVisibility(GTK_WINDOW(tabWindow));
+    auto *tabBox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    auto *tabStack = gtk_stack_new();
+    auto *tabA = gtk_label_new("A");
+    auto *tabB = gtk_label_new("B");
+    gtk_stack_add_titled(GTK_STACK(tabStack), tabA, "a", "第一页");
+    gtk_stack_add_titled(GTK_STACK(tabStack), tabB, "b", "第二页");
+    auto *switcher = gtk_stack_switcher_new();
+    gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(tabStack));
+    configureSettingsTabSwitcher(switcher, GTK_STACK(tabStack));
+    gtk_box_pack_start(GTK_BOX(tabBox), switcher, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(tabBox), tabStack, TRUE, TRUE, 0);
+    gtk_container_add(GTK_CONTAINER(tabWindow), tabBox);
+    gtk_widget_show_all(tabWindow);
+    gtk_window_present(GTK_WINDOW(tabWindow));
+    drainEvents();
+
+    auto *tabs = gtk_container_get_children(GTK_CONTAINER(switcher));
+    assert(tabs && tabs->next);
+    auto *btnA = GTK_WIDGET(tabs->data);
+    auto *btnB = GTK_WIDGET(tabs->next->data);
+    g_list_free(tabs);
+    gtk_window_set_focus_visible(GTK_WINDOW(tabWindow), TRUE);
+    gtk_widget_grab_focus(btnA);
+    assert(waitUntil([btnA] { return gtk_widget_has_focus(btnA); }));
+    assert(gtk_style_context_has_class(gtk_widget_get_style_context(tabWindow), "modernime-keyboard-focus"));
+
+    gtk_stack_set_visible_child_name(GTK_STACK(tabStack), "b");
+    drainEvents();
+    assert(!gtk_widget_has_focus(btnA) && gtk_widget_has_focus(btnB));
+
+    auto *pressEvent = gdk_event_new(GDK_BUTTON_PRESS);
+    pressEvent->button.window = GDK_WINDOW(g_object_ref(gtk_widget_get_window(tabWindow)));
+    pressEvent->button.button = 1;
+    pressEvent->button.send_event = TRUE;
+    gboolean handled = FALSE;
+    g_signal_emit_by_name(tabWindow, "button-press-event", &pressEvent->button, &handled);
+    gdk_event_free(pressEvent);
+    drainEvents();
+    assert(!gtk_window_get_focus_visible(GTK_WINDOW(tabWindow)));
+    assert(!gtk_style_context_has_class(gtk_widget_get_style_context(tabWindow), "modernime-keyboard-focus"));
+    gtk_widget_destroy(tabWindow);
 }

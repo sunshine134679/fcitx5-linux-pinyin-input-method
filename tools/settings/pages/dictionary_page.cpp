@@ -265,8 +265,7 @@ public:
         gtk_stack_set_transition_duration(GTK_STACK(views), 160);
         auto *switcher = gtk_stack_switcher_new();
         gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(views));
-        gtk_widget_set_halign(switcher, GTK_ALIGN_START);
-        addStyleClass(switcher, "modernime-dictionary-switcher");
+        configureSettingsTabSwitcher(switcher, GTK_STACK(views));
         setAccessibleWidgetText(switcher, "我的词语分类", "切换词条、短语、学习记录与词库包，保留未保存的短语草稿");
         auto *fixedTools = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
         gtk_box_pack_start(GTK_BOX(fixedTools), switcher, FALSE, FALSE, 0);

@@ -301,8 +301,6 @@ private:
         buildClientAppearance();
 
         auto *switcher = gtk_stack_switcher_new();
-        addStyleClass(switcher, "modernime-dictionary-switcher");
-        gtk_widget_set_halign(switcher, GTK_ALIGN_START);
         setAccessibleWidgetText(switcher, "候选与外观分类", "在候选外观与选词操作之间切换");
         gtk_box_pack_start(GTK_BOX(page), switcher, FALSE, FALSE, 0);
         g_object_set_data(G_OBJECT(page), "modernime-page-fixed-content", switcher);
@@ -313,6 +311,7 @@ private:
         gtk_stack_set_homogeneous(GTK_STACK(controlStack), FALSE);
         gtk_stack_set_transition_type(GTK_STACK(controlStack), GTK_STACK_TRANSITION_TYPE_NONE);
         gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(controlStack));
+        configureSettingsTabSwitcher(switcher, GTK_STACK(controlStack));
         gtk_widget_set_hexpand(controlStack, TRUE);
 
         settingsContent = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);

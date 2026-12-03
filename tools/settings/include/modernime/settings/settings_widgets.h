@@ -24,6 +24,7 @@ inline constexpr std::string_view kSettingsShortcutButtonClass =
 
 void installSettingsStyles();
 void bindSettingsFocusVisibility(GtkWindow *window);
+void configureSettingsTabSwitcher(GtkWidget *switcher, GtkStack *stack);
 GtkWidget *createSettingsPopover(GtkWidget *relativeTo);
 std::string_view resolveClientTheme(std::string_view theme);
 bool isDarkClientTheme(std::string_view theme);

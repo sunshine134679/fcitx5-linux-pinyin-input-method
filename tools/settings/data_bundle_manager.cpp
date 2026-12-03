@@ -28,6 +28,7 @@ public:
     std::vector<std::string> supportedComponents;
     Impl(std::function<bool()> ready,std::function<void()> done):canRestore(std::move(ready)),restored(std::move(done)) {
         root=createSectionCard("","");target(root,"data-bundle");
+        gtk_widget_set_valign(root,GTK_ALIGN_START);
         auto *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
         exportButton=gtk_button_new_with_label("创建备份");restoreButton=gtk_button_new_with_label("从备份恢复");
         target(exportButton,"bundle-export");target(restoreButton,"bundle-restore");

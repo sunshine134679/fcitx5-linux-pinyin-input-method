@@ -200,8 +200,7 @@ public:
         page = outerPage;
         auto *switcher = gtk_stack_switcher_new();
         gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(categories));
-        gtk_widget_set_halign(switcher, GTK_ALIGN_START);
-        addStyleClass(switcher, "modernime-dictionary-switcher");
+        configureSettingsTabSwitcher(switcher, GTK_STACK(categories));
         setAccessibleWidgetText(switcher, "输入习惯分类", "选择拼音、按键、辅助或学习行为");
         gtk_box_pack_start(GTK_BOX(page), switcher, FALSE, FALSE, 0);
         g_object_set_data(G_OBJECT(page), "modernime-page-fixed-content", switcher);

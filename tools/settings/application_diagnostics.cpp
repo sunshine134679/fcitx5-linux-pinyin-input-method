@@ -78,6 +78,7 @@ public:
     Impl() : lifetime(std::make_shared<Lifetime>(this)) {
         detail::GtkWidgetGuard guard(createSectionCard("", ""));
         root = guard.get();
+        gtk_widget_set_valign(root, GTK_ALIGN_START);
         target(root, "application-diagnostics");
         setAccessibleWidgetText(root, "应用兼容性诊断", "查看应用的输入状态");
         g_signal_connect_data(root, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer data) {
@@ -155,7 +156,8 @@ public:
 
         suggestions = wrappedLabel("");
         target(suggestions, "application-suggestions");
-        gtk_widget_set_margin_top(suggestions, 16);
+        style(suggestions, "modernime-tip-note");
+        gtk_widget_set_margin_top(suggestions, 12);
         gtk_box_pack_start(GTK_BOX(root), suggestions, FALSE, FALSE, 0);
 
         detailsToggle = gtk_expander_new("技术详情");
@@ -244,6 +246,9 @@ private:
     bool isCurrent(std::uint64_t request) const { return root && request == generation; }
 
     void rebuildSelector(std::vector<std::string> identities) {
+        std::stable_partition(identities.begin(), identities.end(), [](const std::string &id) {
+            return id != "modernime-settings";
+        });
         if (selector && identities == applications) return;
         if (selector) gtk_widget_destroy(selector);
         applications = std::move(identities);
@@ -293,23 +298,46 @@ private:
         gtk_widget_hide(disclosure);
     }
 
-    void readReport(std::uint64_t request) {
+    void readReport(std::uint64_t request, std::string overrideIdentity = {}, bool allowFallback = true) {
         if (!isCurrent(request)) return;
         startLoading("正在读取应用诊断…", "正在读取这个应用的输入状态…", false);
-        const auto identity = application;
+        const auto selection = application;
+        const auto queryIdentity = overrideIdentity.empty() ? selection : overrideIdentity;
         auto weak = std::weak_ptr<Lifetime>(lifetime);
-        backend.execute("diagnostics", identity.empty() ? std::vector<std::string>{} : std::vector<std::string>{identity},
-            [weak, request, identity](BackendReply reply) {
+        backend.execute("diagnostics", queryIdentity.empty() ? std::vector<std::string>{} : std::vector<std::string>{queryIdentity},
+            [weak, request, selection, allowFallback](BackendReply reply) {
                 if (const auto state = weak.lock()) state->withOwner([&](Impl &owner) {
-                    if (!owner.isCurrent(request) || identity != owner.application) return;
+                    if (!owner.isCurrent(request) || selection != owner.application) return;
                     if (!reply.ok) { owner.showError(reply); return; }
                     if (reply.data.get("observed").kind != BackendValue::Kind::Boolean) {
                         owner.showInvalidReply("暂时无法查看结果，请刷新重试。");
                         return;
                     }
+                    if (allowFallback && selection.empty() &&
+                        reply.data.boolean("observed") && reply.data.text("application") == "modernime-settings") {
+                        for (const auto &candidate : owner.applications) {
+                            if (candidate != "modernime-settings") {
+                                owner.readReport(request, candidate, false);
+                                return;
+                            }
+                        }
+                        owner.showSelfWindowNotice();
+                        return;
+                    }
                     owner.showReport(reply.data);
                 });
             });
+    }
+
+    void showSelfWindowNotice() {
+        setLabel(summary, "请先在目标应用中试打");
+        setLabel(status, "当前仅观察到 ModernIME 设置窗口自身。请切到需要排查的应用输入几个字，再回来点“刷新”。");
+        gtk_widget_hide(facts);
+        gtk_widget_hide(suggestions);
+        gtk_widget_hide(disclosure);
+        reportSummary.clear();
+        gtk_widget_set_sensitive(copyButton, FALSE);
+        finishLoading(false);
     }
 
     void finishLoading(bool failed) {

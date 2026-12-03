@@ -46,6 +46,8 @@ struct FakeBackend {
     bool observed = false;
     bool fail = false;
     bool hold = false;
+    bool onlySelfApp = false;
+    bool includeSelfFirst = false;
     GDBusMethodInvocation *pending = nullptr;
     std::string lastApplication;
 
@@ -81,8 +83,13 @@ struct FakeBackend {
         if (std::string_view(action) == "capabilities") {
             reply(call, "{\"ok\":true,\"version\":1,\"actions\":[\"applications\",\"diagnostics\"],\"selectionComponents\":[]}");
         } else if (std::string_view(action) == "applications") {
+            const char *listJson = self.onlySelfApp
+                ? "{\"ok\":true,\"applications\":[\"modernime-settings\"]}"
+                : self.includeSelfFirst
+                    ? "{\"ok\":true,\"applications\":[\"modernime-settings\",\"org.example.Editor\"]}"
+                    : "{\"ok\":true,\"applications\":[\"org.example.Editor\",\"org.example.Terminal\"]}";
             reply(call, self.fail ? "{\"ok\":false,\"error\":\"diagnostics_unavailable\",\"message\":\"服务暂不可用\"}"
-                : "{\"ok\":true,\"applications\":[\"org.example.Editor\",\"org.example.Terminal\"]}");
+                : listJson);
         } else {
             assert(std::string_view(action) == "diagnostics");
             self.lastApplication = application;
@@ -91,6 +98,8 @@ struct FakeBackend {
                 self.pending = G_DBUS_METHOD_INVOCATION(g_object_ref(call));
             } else if (!self.observed) {
                 reply(call, "{\"ok\":true,\"observed\":false,\"application\":\"\",\"suggestions\":[\"请在目标应用实际试输入\"]}");
+            } else if (application.empty() && (self.onlySelfApp || self.includeSelfFirst)) {
+                reply(call, report("modernime-settings"));
             } else reply(call, report(application.empty() ? "org.example.Editor" : application));
         }
     }
@@ -206,6 +215,26 @@ int main(int argc, char **argv) {
     drained = false;
     g_timeout_add(50, +[](gpointer data) -> gboolean { *static_cast<bool *>(data) = true; return G_SOURCE_REMOVE; }, &drained);
     wait([&] { return drained; });
+    gtk_widget_destroy(window);
+
+    // Default "最近应用" skips modernime-settings when real apps exist, or guides the user cleanly.
+    window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    fake.hold = false;
+    fake.includeSelfFirst = true;
+    component = std::make_unique<ApplicationDiagnostics>();
+    gtk_container_add(GTK_CONTAINER(window), component->widget());
+    gtk_widget_show_all(window);
+    refresh = find(window, "application-refresh");
+    wait([&] { return gtk_widget_get_sensitive(refresh); });
+    assert(text(window, "application-summary") == "org.example.Editor");
+
+    fake.includeSelfFirst = false;
+    fake.onlySelfApp = true;
+    component->refresh();
+    wait([&] { return gtk_widget_get_sensitive(refresh); });
+    assert(text(window, "application-summary") == "请先在目标应用中试打");
+    assert(!gtk_widget_get_sensitive(find(window, "application-copy-summary")));
+    component.reset();
     gtk_widget_destroy(window);
 
     g_bus_unown_name(service);

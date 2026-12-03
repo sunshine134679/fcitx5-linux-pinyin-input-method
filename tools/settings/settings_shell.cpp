@@ -716,7 +716,7 @@ private:
 
         detail::GtkWidgetGuard menuButtonGuard(gtk_menu_button_new());
         auto *menuButton = menuButtonGuard.get();
-        gtk_button_set_label(GTK_BUTTON(menuButton), "更多");
+        gtk_button_set_label(GTK_BUTTON(menuButton), "更多 ▾");
         gtk_widget_set_halign(menuButton, GTK_ALIGN_END);
         gtk_widget_set_tooltip_text(menuButton, "引导与重置选项");
         setAccessibleWidgetText(menuButton, "更多",

@@ -123,8 +123,8 @@ public:
         gtk_box_pack_start(GTK_BOX(page), noticesContainer, FALSE, FALSE, 0);
 
         buildQuickControlsCard();
-        buildSandboxCard();
         buildDataTiles();
+        buildSandboxCard();
 
         refreshSettings();
         pageGuard.release();

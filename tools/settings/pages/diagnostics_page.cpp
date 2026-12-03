@@ -141,8 +141,7 @@ public:
         gtk_stack_add_titled(GTK_STACK(views), bundles->widget(), "bundles", "备份恢复");
         auto *switcher = gtk_stack_switcher_new();
         gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(views));
-        gtk_widget_set_halign(switcher, GTK_ALIGN_START);
-        addStyleClass(switcher, "modernime-dictionary-switcher");
+        configureSettingsTabSwitcher(switcher, GTK_STACK(views));
         setAccessibleWidgetText(switcher, "维护分类", "切换状态、应用诊断、备份和更新");
         gtk_box_pack_start(GTK_BOX(page), switcher, FALSE, FALSE, 0);
         g_object_set_data(G_OBJECT(page), "modernime-page-fixed-content", switcher);
