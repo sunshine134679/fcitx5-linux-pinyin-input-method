@@ -23,6 +23,7 @@
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>

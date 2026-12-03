@@ -36,6 +36,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <cstddef>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <vector>

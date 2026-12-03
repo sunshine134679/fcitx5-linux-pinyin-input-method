@@ -5,8 +5,10 @@
 #include "modernime/settings/settings_shell_state.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <string>
 #include <unordered_map>

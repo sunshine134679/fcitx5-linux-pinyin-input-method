@@ -1,6 +1,7 @@
 #include "modernime/settings/page_registry.h"
 
 #include <array>
+#include <optional>
 #include <string>
 
 namespace modernime::settings {

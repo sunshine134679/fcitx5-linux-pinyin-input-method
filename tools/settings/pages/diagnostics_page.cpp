@@ -11,7 +11,9 @@
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>

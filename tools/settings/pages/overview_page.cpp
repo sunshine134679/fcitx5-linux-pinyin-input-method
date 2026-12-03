@@ -5,7 +5,10 @@
 
 #include <gtk/gtk.h>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
